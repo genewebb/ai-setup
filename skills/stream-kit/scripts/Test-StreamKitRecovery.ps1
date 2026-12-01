@@ -159,7 +159,9 @@ try {
     Case 'suspect task goes to planned' ($tb.state -eq 'planned') $tb.state
     Case 'suspect keeps the patch' ($tb.artifacts.patch -eq '.streams\patches\G1.B.patch' -and (Test-Path (Join-Path $r2 '.streams\patches\G1.B.patch')))
     Case 'suspect reverses main' ((Get-Content -Raw (Join-Path $r2 'G1.B.txt')) -eq $before)
-    Case 'suspect logs an owner question' ((Get-Content -Raw (Join-Path $r2 '.streams\owner\questions.md')) -match 'G1\.B \| grader red on main only \(C2\)')
+    # An applied default is logged, not queued: the owner queue holds only lines with no safe default.
+    Case 'suspect logs its applied default in decisions.md' ((Get-Content -Raw (Join-Path $r2 '.streams\decisions.md')) -match 'applied default: G1\.B \| grader red on main only \(C2\)')
+    Case 'suspect writes nothing to the owner questions' (-not ((Get-Content -Raw (Join-Path $r2 '.streams\owner\questions.md') -ErrorAction SilentlyContinue) -match 'G1\.B'))
     Case 'suspect names the red clause in history' ($tb.history[-1].note -match '^grader-suspect: C2 red on main')
 
     # ---- 3b. a check-only row red on main only goes to a builder (ticketed), not an author: an author may not edit a check
@@ -176,6 +178,28 @@ try {
     Case 'check-suspect goes to ticketed for a builder' ($tb2b.state -eq 'ticketed') $tb2b.state
     Case 'check-suspect keeps the patch' ($tb2b.artifacts.patch -eq '.streams\patches\G1.B.patch')
     Case 'check-suspect names the check in history' ($tb2b.history[-1].note -match '^check-suspect: C2 red on main.*\.streams\\checks\\G1\.B\.ps1') $tb2b.history[-1].note
+
+    # ---- 3c. the same grader logged with a census part in the worktree and without one on main is not a grader change
+    foreach ($c3 in @(@{ n = 'r2c'; alter = $false }, @{ n = 'r2d'; alter = $true })) {
+        $r3 = New-Repo $c3.n ([ordered]@{ 'G1.B' = $wtOnly }); $repos += $r3
+        $d3 = J $r3; $row3 = $d3.tasks | Where-Object { $_.id -eq 'G1.B' }
+        New-Item -ItemType Directory (Join-Path $r3 '.streams\checks') -Force | Out-Null
+        Move-Item (Join-Path $r3 '.streams\graders\G1.B.ps1') (Join-Path $r3 '.streams\checks\G1.B.ps1')
+        $row3.artifacts.check = '.streams\checks\G1.B.ps1'; $row3.artifacts.grader = $null
+        $d3 | ConvertTo-Json -Depth 50 | Set-Content (Join-Path $r3 '.streams\tasks.json')
+        [void](Build $r3 'G1.B' 'B done' 'build-1')
+        $wl3 = Join-Path $r3 '.streams\logs\G1.B.grader.wt.txt'
+        $l3 = @(Get-Content $wl3)
+        $l3[-1] = $l3[-1] -replace '^GRADER sha (\S+)', $(if ($c3.alter) { 'GRADER sha 0000000000000000+census:1DEDD2DA6907839C' } else { 'GRADER sha $1+census:1DEDD2DA6907839C' })
+        Set-Content $wl3 $l3
+        $o3 = & "$S\Integrate-Patch.ps1" -Repo $r3 -Session integ-1 -Task G1.B
+        $t3 = T $r3 'G1.B'
+        if ($c3.alter) {
+            Case 'a changed check with a census part still reads as a grader change' ("$o3" -eq 'REVERSED G1.B' -and $t3.history[-1].note -match 'the grader changed since the worktree run') "$o3 | $($t3.history[-1].note)"
+        } else {
+            Case 'census part only in the worktree identity is not a grader change' ("$o3" -eq 'CHECK-SUSPECT G1.B') "$o3 | $($t3.history[-1].note)"
+        }
+    }
 
     # ---- 4. code defect: red in the worktree too -> REVERSED to ticketed, patch kept
     $wtC = Build $r2 'G1.C' 'wrong' 'build-2'
@@ -1869,6 +1893,10 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     $old40 = (Get-Date).ToUniversalTime().AddMinutes(-90).ToString('yyyy-MM-ddTHH:mm:ssZ')
     $lines40 = @([IO.File]::ReadAllLines($ib40) | ForEach-Object { if ($_ -match "^- $id40 \| \S+ \| author-40 \| taken") { ($_ -split ' \| ')[0] + " | $old40 | author-40 | taken" } else { $_ } })
     [IO.File]::WriteAllLines($ib40, $lines40)
+    # The holder must be silent on the board too: a session still writing tasks.json keeps its hold (Test-InboxOpen).
+    $tf40 = Join-Path $r40 '.streams\tasks.json'; $td40 = Get-Content -Raw $tf40 | ConvertFrom-Json -AsHashtable -DateKind String -Depth 50
+    foreach ($t40 in @($td40['tasks'])) { foreach ($h40 in @($t40['history'])) { if ($h40['by'] -eq 'author-40') { $h40['at'] = $old40 } } }
+    [IO.File]::WriteAllText($tf40, ($td40 | ConvertTo-Json -Depth 50))
     $dd40 = & "$S\Claim-Task.ps1" -Repo $r40 -Role build -Session 'build-40c' | ConvertFrom-Json
     Case 'claim churn: a hold past its inbox limit stops parking the row' ($dd40.id -eq 'G1.A') "claimed $($dd40.id)"
     [void](& "$S\Update-Task.ps1" -Repo $r40 -Task 'G1.A' -Role build -Session 'build-40c' -To ticketed -Release -Note 'test: back once more')
@@ -2547,6 +2575,64 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     Case '66m two built deps appending to ids.yaml stack: the tree is made with both appends and a MERGED note' ((-not $e66m) -and ($ids66m -match 'ADD-A') -and ($ids66m -match 'ADD-B') -and (Test-Path (Join-Path $Scratch 'wt66mC\G1.C\G1.B.txt')) -and (($o66m -join ' ') -match 'MERGED dependency patch G1\.B\.patch')) "err='$e66m' ids='$ids66m' out=$($o66m -join ' | ')"
     Case '66m base.deps records both dependency patches by their own name' ((($deps66m -join ' ') -match '^G1\.A\.patch:\S+ G1\.B\.patch:\S+$')) "deps=$($deps66m -join ' ')"
 
+    # ---- 66z. A built dependency whose kept patch is EMPTY (a docs row that changed no file) is skipped with a note,
+    # not handed to `git apply`, which answers "No valid patches in input" (kit item IN-20261125023512-a478: G26.T924's
+    # 0-byte patch failed every G26.T925 pre-stage). base.deps still records it, so a later non-empty patch reads as drift.
+    $r66z = New-Repo 'r66z' ([ordered]@{ 'G1.A' = (ContentGrader 'G1.A' 'ok'); 'G1.B' = (ContentGrader 'G1.B' 'ok') }); $repos += $r66z
+    $d66z = J $r66z
+    ($d66z.tasks | Where-Object { $_.id -eq 'G1.B' }).dependsOn = @('G1.A')
+    Set-Content -Path (Join-Path $r66z '.streams\tasks.json') -Encoding utf8 -Value ($d66z | ConvertTo-Json -Depth 50)
+    [void](& "$S\Claim-Task.ps1" -Repo $r66z -Role build -Session 'build-66zA' -Task G1.A)
+    New-Item -ItemType Directory -Force (Join-Path $r66z '.streams\patches') | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $r66z '.streams\patches\G1.A.patch'), [byte[]]@())
+    & "$S\Update-Task.ps1" -Repo $r66z -Task G1.A -Role build -Session 'build-66zA' -To built -Release -Artifacts @{ patch = '.streams\patches\G1.A.patch'; verdict = 'PASS' } | Out-Null
+    [void](& "$S\Claim-Task.ps1" -Repo $r66z -Role build -Session 'build-66zB' -Task G1.B)
+    $e66z = ''; $o66z = @()
+    try { $o66z = @(& "$S\New-TaskWorktree.ps1" -Repo $r66z -Task G1.B -Session 'build-66zB' -WorktreeRoot (Join-Path $Scratch 'wt66z') 2>&1) } catch { $e66z = ("$_" -split "`n")[0].Trim() }
+    $deps66z = @((J $r66z).tasks | Where-Object { $_.id -eq 'G1.B' } | ForEach-Object { $_.base.deps })
+    Case '66z an empty dependency patch is skipped with a note: the tree is made' ((-not $e66z) -and (Test-Path (Join-Path $Scratch 'wt66z\G1.B')) -and (($o66z -join ' ') -match 'EMPTY dependency patch G1\.A\.patch')) "err='$e66z' out=$($o66z -join ' | ')"
+    Case '66z base.deps still records the empty dependency patch' ((($deps66z -join ' ') -match '^G1\.A\.patch:\S+$')) "deps=$($deps66z -join ' ')"
+
+    # ---- 66y. A built no-code dependency whose artifacts.patch names a non-empty file that holds NO diff (the verdict
+    # tests note a docs row records) is skipped with a note, not handed to `git apply` (kit item IN-20261125153911-d925:
+    # G31.T012's .tests.md failed every G31.T013 pre-stage). base.deps still records it.
+    $r66y = New-Repo 'r66y' ([ordered]@{ 'G1.A' = (ContentGrader 'G1.A' 'ok'); 'G1.B' = (ContentGrader 'G1.B' 'ok') }); $repos += $r66y
+    $d66y = J $r66y
+    ($d66y.tasks | Where-Object { $_.id -eq 'G1.B' }).dependsOn = @('G1.A')
+    Set-Content -Path (Join-Path $r66y '.streams\tasks.json') -Encoding utf8 -Value ($d66y | ConvertTo-Json -Depth 50)
+    [void](& "$S\Claim-Task.ps1" -Repo $r66y -Role build -Session 'build-66yA' -Task G1.A)
+    New-Item -ItemType Directory -Force (Join-Path $r66y '.streams\verdicts') | Out-Null
+    Set-Content -Path (Join-Path $r66y '.streams\verdicts\G1.A.tests.md') -Encoding utf8 -Value "# G1.A tests`n`n---`n`nNo code change: docs only.`n- clause 1: met"
+    & "$S\Update-Task.ps1" -Repo $r66y -Task G1.A -Role build -Session 'build-66yA' -To built -Release -Artifacts @{ patch = '.streams\verdicts\G1.A.tests.md'; verdict = 'PASS' } | Out-Null
+    [void](& "$S\Claim-Task.ps1" -Repo $r66y -Role build -Session 'build-66yB' -Task G1.B)
+    $e66y = ''; $o66y = @()
+    try { $o66y = @(& "$S\New-TaskWorktree.ps1" -Repo $r66y -Task G1.B -Session 'build-66yB' -WorktreeRoot (Join-Path $Scratch 'wt66y') 2>&1) } catch { $e66y = ("$_" -split "`n")[0].Trim() }
+    $deps66y = @((J $r66y).tasks | Where-Object { $_.id -eq 'G1.B' } | ForEach-Object { $_.base.deps })
+    Case '66y a dependency artifact holding no diff is skipped with a note: the tree is made' ((-not $e66y) -and (Test-Path (Join-Path $Scratch 'wt66y\G1.B')) -and (($o66y -join ' ') -match 'NO-DIFF dependency artifact G1\.A\.tests\.md')) "err='$e66y' out=$($o66y -join ' | ')"
+    Case '66y base.deps still records the no-diff dependency artifact' ((($deps66y -join ' ') -match '^G1\.A\.tests\.md:\S+$')) "deps=$($deps66y -join ' ')"
+    # A no-diff artifact lives outside .streams\patches and is edited after the dependent's base was laid: it put nothing
+    # in the base, so it is never drift (kit item IN-20261125191705-adb5: G26.T921 went BASE-STALE on G31.T013.tests.md).
+    # A real patch that replaces it still is.
+    . "$S\lib\Streams.ps1"
+    Add-Content -Path (Join-Path $r66y '.streams\verdicts\G1.A.tests.md') -Value '- clause 2: met (edited after the base)'
+    $P66y = Get-StreamPaths $r66y; $doc66y = Read-Tasks $P66y
+    $drift66y = @(Get-DependencyBaseDrift $P66y $doc66y (Get-Task $doc66y 'G1.B') | Where-Object { $_ })
+    Case '66y an edited no-diff dependency artifact is not base drift' ($drift66y.Count -eq 0) "drift=$($drift66y | ForEach-Object { $_.leaf + ':' + $_.now })"
+    Set-Content -Path (Join-Path $r66y '.streams\verdicts\G1.A.tests.md') -Encoding utf8 -Value "diff --git a/x.txt b/x.txt`n--- a/x.txt`n+++ b/x.txt`n@@ -1 +1 @@`n-a`n+b"
+    $doc66y = Read-Tasks $P66y
+    $drift66y2 = @(Get-DependencyBaseDrift $P66y $doc66y (Get-Task $doc66y 'G1.B') | Where-Object { $_ })
+    Case '66y the same artifact turned into a real diff is base drift' ($drift66y2.Count -eq 1) "drift=$($drift66y2.Count)"
+    # The dependency rebuilt as a code row: its artifacts.patch now names a real .patch, the old note is no row's artifact.
+    Set-Content -Path (Join-Path $r66y '.streams\verdicts\G1.A.tests.md') -Encoding utf8 -Value "# G1.A tests`n`nNo code change."
+    New-Item -ItemType Directory -Force (Join-Path $r66y '.streams\patches') | Out-Null
+    Set-Content -Path (Join-Path $r66y '.streams\patches\G1.A.patch') -Encoding utf8 -Value "diff --git a/x.txt b/x.txt`n--- a/x.txt`n+++ b/x.txt`n@@ -1 +1 @@`n-a`n+b"
+    $j66y = J $r66y
+    ($j66y.tasks | Where-Object { $_.id -eq 'G1.A' }).artifacts.patch = '.streams\patches\G1.A.patch'
+    Set-Content -Path (Join-Path $r66y '.streams\tasks.json') -Encoding utf8 -Value ($j66y | ConvertTo-Json -Depth 50)
+    $doc66y = Read-Tasks $P66y
+    $drift66y3 = @(Get-DependencyBaseDrift $P66y $doc66y (Get-Task $doc66y 'G1.B') | Where-Object { $_ })
+    Case '66y a dependency rebuilt with a real patch is base drift on its old no-diff leaf' ($drift66y3.Count -eq 1 -and $drift66y3[0].now -eq 'gone') "drift=$($drift66y3 | ForEach-Object { $_.leaf + ':' + $_.now })"
+
     # ---- 66g. A BASE IS NEVER LAID WHILE ANOTHER HOLDER HAS THE MAIN TREE. On 2026-10-17 Builder 4's pre-stage listed
     # main's untracked files while the integrator had G9.T010's patch applied for its grader (kit item
     # IN-20261017025015-83de). New-TaskWorktree now reads main under main-grader.lock; a busy lock throws with the text a
@@ -2640,6 +2726,28 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     Case '66k a graded patch that creates an ignored file is reversed out: the tree is made without it' ((-not $err66k) -and -not (Test-Path (Join-Path $wt66k 'ign66\new66k.md')) -and ($ls66k -notmatch 'new66k') -and (($o66k -join ' ') -match 'BASE read beside the main grade of G1\.X')) "err='$err66k' ls=$ls66k out=$($o66k -join ' | ')"
     Case '66k a tracked file the graded patch changes under an ignored path is back to its pre-patch text' ((-not $err66k) -and (Test-Path (Join-Path $wt66k 'ign66\old66k.md')) -and ((Get-Content -Raw (Join-Path $wt66k 'ign66\old66k.md')) -match '^before\s*$')) "err='$err66k'"
     Case '66k the main tree keeps the graded ignored file' ((Test-Path (Join-Path $r66k 'ign66\new66k.md'))) "main new66k exists=$(Test-Path (Join-Path $r66k 'ign66\new66k.md'))"
+    # ---- 66w. A BUILT DEPENDENCY PATCH CHANGES A GITIGNORED MAIN-TREE FILE OUTSIDE THE ROW'S WRITE SET. G31.T028.patch
+    # changed .streams/checks/G31.T017.py (ignored); G31.T018's write set does not list it, so no base step copied it and
+    # every pre-stage died "No such file or directory" (kit item IN-20261127134902-1bf2). The file is copied from main
+    # before the apply, so the tree is made with the dependency's change on it.
+    $r66w = New-Repo 'r66w' ([ordered]@{ 'G1.A' = (ContentGrader 'G1.A' 'ok'); 'G1.B' = (ContentGrader 'G1.B' 'ok') }); $repos += $r66w
+    [IO.File]::WriteAllText((Join-Path $r66w '.gitignore'), "/ign66w/`n")
+    & git -C $r66w add .gitignore; & git -C $r66w commit -q -m ign66w | Out-Null
+    New-Item -ItemType Directory (Join-Path $r66w 'ign66w') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $r66w 'ign66w\chk66w.py'), "before`n")
+    $d66w = J $r66w
+    foreach ($t66w in $d66w.tasks) { $t66w.state = 'ticketed'; if ($t66w.id -eq 'G1.B') { $t66w.dependsOn = @('G1.A') } }
+    Set-Content -Path (Join-Path $r66w '.streams\tasks.json') -Encoding utf8 -Value ($d66w | ConvertTo-Json -Depth 50)
+    [void](& "$S\Claim-Task.ps1" -Repo $r66w -Role build -Session 'build-66wA' -Task G1.A)
+    New-Item -ItemType Directory -Force (Join-Path $r66w '.streams\patches') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $r66w '.streams\patches\G1.A.patch'), "diff --git a/ign66w/chk66w.py b/ign66w/chk66w.py`n--- a/ign66w/chk66w.py`n+++ b/ign66w/chk66w.py`n@@ -1 +1 @@`n-before`n+after`n")
+    & "$S\Update-Task.ps1" -Repo $r66w -Task G1.A -Role build -Session 'build-66wA' -To built -Release -Artifacts @{ patch = '.streams\patches\G1.A.patch'; verdict = 'PASS' } | Out-Null
+    $c66w = @(& "$S\Claim-Task.ps1" -Repo $r66w -Role build -Session 'build-66wB' -Task G1.B 2>&1)
+    $e66w = ''; $o66w = @()
+    try { $o66w = @(& "$S\New-TaskWorktree.ps1" -Repo $r66w -Task G1.B -Session 'build-66wB' -WorktreeRoot (Join-Path $Scratch 'wt66w') 2>&1) } catch { $e66w = ("$_" -split "`n")[0].Trim() }
+    $f66w = Join-Path $Scratch 'wt66w\G1.B\ign66w\chk66w.py'
+    Case '66w a dependency patch changing an ignored main-tree file outside the write set applies: the tree is made' ((-not $e66w) -and (Test-Path -LiteralPath $f66w) -and ((Get-Content -Raw -LiteralPath $f66w) -match '^after\s*$') -and (($o66w -join ' ') -match 'dependency patch G1\.A\.patch touches copied before its apply: ign66w/chk66w\.py')) "err='$e66w' claim=$($c66w -join ' ') out=$($o66w -join ' | ')"
+    Case '66w the main tree keeps its ignored file unchanged' (((Get-Content -Raw (Join-Path $r66w 'ign66w\chk66w.py')) -match '^before\s*$')) "main=$(Get-Content -Raw (Join-Path $r66w 'ign66w\chk66w.py'))"
     # ---- 66i. A BUILT DEPENDENCY WHOSE OWN DEPENDENCY IS NO LONGER BUILT IS NOT A BASE. A is building again (bounced),
     # B is built on A's old patch, C depends on B. C's base would stack B.patch without A's, so C is not claimable;
     # once A is integrated it is (kit item IN-20261017100037-aa62, G9.T026 over G9.T011 over G9.T010).
@@ -2728,6 +2836,9 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     $c67 = @(& "$S\Start-StreamRunner.ps1" -Repo $r67 -Role coordinator -DryRun)
     Remove-Item Env:\STREAM_RUNNER_FREE_RAM_GB -ErrorAction SilentlyContinue
     Case 'runner: a coordinator runner takes its first review when it starts' ((($c67 -join "`n") -match '(?m)^GATE first review since the runner started') -and (($c67 -join "`n") -match '(?m)^RUN /stream-coordinator once repo: ')) "$($c67 -join ' | ')"
+    $oa67 = "$(& "$S\Send-OwnerAnswer.ps1" -Repo $r67 -Target 'questions:Q-67' -Answer 'keep the default')"
+    $c67o = @(& "$S\Start-StreamRunner.ps1" -Repo $r67 -Role coordinator -DryRun)
+    Case 'runner: an open owner-answers item gates a coordinator launch' (($oa67 -match '^SENT IN-') -and (($c67o -join "`n") -match '(?m)^GATE owner answers: 1 open owner-answers item\(s\) \(IN-') -and (($c67o -join "`n") -match '(?m)^RUN /stream-coordinator once repo: ')) "$oa67 | $($c67o -join ' | ')"
     # ---- Start-StreamRunner: one planner per repo (kit item IN-20261004133725-ad1f) ----
     # A plan runner must not launch beside a live plan* session. A fresh taken stream-plan hold by another planner
     # makes it IDLE. With no other planner it runs.
@@ -2821,6 +2932,19 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     Case 'status tick: a watchdog that loses the tasks.json lock race is BUSY on the heartbeat and TICK-BUSY, and files no kit bug' ((-not $eSTB) -and $tickSTB.Count -eq 1 -and $tickSTB[0] -match '\| Watchdog BUSY \(lock contention; the next tick retries\)\. \|' -and (($oSTB -join "`n") -match '(?m)^\S+ TICK-BUSY Invoke-Watchdog\.ps1 \(1 in a row\): .*lock busy') -and (($oSTB -join "`n") -notmatch 'TICK-FAILED Invoke-Watchdog') -and $kitTextSTB -notmatch 'status runner''s script tick') "err='$eSTB' tick=$($tickSTB -join ' || ') busy=$(@($oSTB | Where-Object { $_ -match 'TICK-(BUSY|FAILED)' }) -join ' || ') kit=$($kitTextSTB.Length)"
     $logSTB = Join-Path $rSTB '.streams\logs\status-tick.log'; $logTextSTB = if (Test-Path -LiteralPath $logSTB) { Get-Content -Raw -LiteralPath $logSTB } else { '' }
     Case 'status tick: a TICK-BUSY line is also appended to .streams\logs\status-tick.log' ($logTextSTB -match '(?m)^\S+ TICK-BUSY Invoke-Watchdog\.ps1 \(1 in a row\)') "text=$($logTextSTB.Trim())"
+    # A tick step waits 60 s (STREAM_TICK_LOCK_WAIT_SECONDS) for tasks.json, not 15 s: a holder that lets go after about
+    # 20 s leaves the watchdog QUIET, not BUSY (kit item IN-20261125103616-01e4).
+    $rSTW = New-Repo 'runnerSTW' ([ordered]@{ 'G1.S' = (ContentGrader 'G1.S' 'done') }); $repos += $rSTW
+    $lockSTW = Join-Path $rSTW '.streams\tasks.json.lock'
+    Set-Content -LiteralPath $lockSTW -Value '{"session":"build-slow-holder","at":"now"}'
+    $savedSTW = $env:STREAM_RUNNER_CLAUDE; $env:STREAM_RUNNER_CLAUDE = $clST
+    Remove-Item Env:\STREAM_TASKS_LOCK_WAIT_SECONDS -ErrorAction SilentlyContinue; Remove-Item Env:\STREAM_TICK_LOCK_WAIT_SECONDS -ErrorAction SilentlyContinue
+    $jobSTW = Start-Job -ArgumentList $lockSTW -ScriptBlock { param($l) Start-Sleep -Seconds 20; Remove-Item -LiteralPath $l -Force }
+    $oSTW = @(); $eSTW = ''
+    try { $oSTW = @(& "$S\Start-StreamRunner.ps1" -Repo $rSTW -Role status -IntervalSeconds 1 -MaxRuns 1 2>&1 | ForEach-Object { "$_" }) } catch { $eSTW = ("$_" -split "`n")[0] }
+    finally { if ($null -ne $savedSTW) { $env:STREAM_RUNNER_CLAUDE = $savedSTW } else { Remove-Item Env:\STREAM_RUNNER_CLAUDE -ErrorAction SilentlyContinue }; Wait-Job $jobSTW -Timeout 60 | Out-Null; Remove-Job $jobSTW -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $lockSTW -Force -ErrorAction SilentlyContinue }
+    $tickSTW = @($oSTW | Where-Object { $_ -match '^\S+ STATUS-TICK ' })
+    Case 'status tick: a tick step waits 60 s for tasks.json, so a holder that lets go after 20 s leaves the watchdog QUIET, not BUSY (kit item IN-20261125103616-01e4)' ((-not $eSTW) -and $tickSTW.Count -eq 1 -and $tickSTW[0] -match '\| Watchdog QUIET: no stale claim\. \|' -and (($oSTW -join "`n") -notmatch 'TICK-BUSY Invoke-Watchdog')) "err='$eSTW' tick=$($tickSTW -join ' || ') busy=$(@($oSTW | Where-Object { $_ -match 'TICK-(BUSY|FAILED)' }) -join ' || ')"
 
     # ---- 71. every runner session runs on the applied machine config (kit item IN-20261004143031-d21b), and the check
     # that applies it runs once per -LaunchCheckMinutes, not once per unit (ai's Install-AIMachine.ps1 -Launch took 111 s
@@ -4536,9 +4660,9 @@ if ($res -match 'Failed') { exit 1 } else { exit 0 }
     $prevMonth = (Get-Date).ToUniversalTime().AddMonths(-1).ToString('yyyy-MM')
     Add-Content (Join-Path $hr '.streams\decisions.md') "- $prevMonth-15T10:00:00Z [x] old line"
     Add-Content (Join-Path $hr '.streams\decisions.md') "- $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) [x] new line"
-    $dry = @(& "$S\Archive-TaskHistory.ps1" -Repo $hr -Session status-h -DryRun)
+    $dry = @(& "$S\Archive-TaskHistory.ps1" -Repo $hr -Session status-h -DecisionDays 7 -DryRun)
     Case '97 a dry run archives nothing' (($dry -join ' ') -match 'DRY-RUN ARCHIVED rows 1 entries 4 decisions 1' -and @((T $hr 'H1.OLD').history).Count -eq 4 -and -not (Test-Path (Join-Path $hr '.streams\archive\H1.history.json'))) ($dry -join ' | ')
-    $arc = @(& "$S\Archive-TaskHistory.ps1" -Repo $hr -Session status-h)
+    $arc = @(& "$S\Archive-TaskHistory.ps1" -Repo $hr -Session status-h -DecisionDays 7)
     $ho = T $hr 'H1.OLD'
     $hj = Get-Content -Raw (Join-Path $hr '.streams\archive\H1.history.json') | ConvertFrom-Json -AsHashtable
     Case '97 an old done row''s history moves to the group archive' (($arc -join ' ') -match 'ARCHIVED rows 1 entries 4' -and @($hj['H1.OLD']).Count -eq 4) ($arc -join ' | ')
@@ -4550,6 +4674,18 @@ if ($res -match 'Failed') { exit 1 } else { exit 0 }
     $dm = Get-Content -Raw (Join-Path $hr '.streams\decisions.md')
     $dold = Get-Content -Raw (Join-Path $hr ".streams\archive\decisions-$prevMonth.md") -ErrorAction SilentlyContinue
     Case '97 decisions of an earlier month rotate to the archive' ($dm -notmatch 'old line' -and $dm -match 'new line' -and $dold -match 'old line') "$dm // $dold"
+    # Decisions older than -DecisionDays rotate even inside the current month, and one pointer line stays at the top
+    # (kit item IN-20261123171556-e960: decisions.md held more than 12,000 lines of the current month).
+    $dmf = Join-Path $hr '.streams\decisions.md'
+    $d2 = (Get-Date).ToUniversalTime().AddDays(-2)
+    Add-Content $dmf "- $($d2.ToString('yyyy-MM-ddTHH:mm:ssZ')) [x] two days old"
+    Add-Content $dmf "## heading kept"
+    $arc2 = @(& "$S\Archive-TaskHistory.ps1" -Repo $hr -Session status-h -DecisionDays 1)
+    [void](& "$S\Archive-TaskHistory.ps1" -Repo $hr -Session status-h -DecisionDays 1)
+    $dm2 = Get-Content -Raw $dmf
+    $dold2 = Get-Content -Raw (Join-Path $hr ".streams\archive\decisions-$($d2.ToString('yyyy-MM')).md") -ErrorAction SilentlyContinue
+    Case '97 a decision older than -DecisionDays rotates by its own month, newer lines and headings stay' (($arc2 -join ' ') -match 'decisions 1 lines' -and $dm2 -notmatch 'two days old' -and $dm2 -match 'new line' -and $dm2 -match '## heading kept' -and $dold2 -match 'two days old') "$($arc2 -join ' | ') // $dm2"
+    Case '97 decisions.md keeps exactly one pointer line at the top' (@($dm2 -split "`n" | Where-Object { $_.StartsWith('Older decisions:') }).Count -eq 1 -and ($dm2 -split "`n")[0].StartsWith('Older decisions:')) $dm2
     # ---- 98. a work unit that ends while it holds an inbox item (kit item IN-20261005193358-71ec). On 2026-10-05
     # author-202610051459-b841 took IN-20261005185715-dde9 (re-pin 67 G3 graders), changed 54 of them and was ended at its
     # 1800 s limit; the item stayed taken by a session that never comes back, with nothing saying how far it got. The
@@ -4927,6 +5063,27 @@ exit 1
     Case '104b the timeout ends the grader''s whole process tree and logs GRADER-TIMEOUT' (-not $gc104 -and (Test-Path $log104) -and @((Get-Content $log104) -match '^GRADER-TIMEOUT').Count -gt 0 -and -not (Get-ChildItem -Path "$log104.*" -ErrorAction SilentlyContinue)) "grandchild=$(if ($gc104) { $gc104.Id } else { 'gone' }) log=$(Test-Path $log104)"
     if ($gc104) { Stop-Process -Id $gc104.Id -Force -ErrorAction SilentlyContinue }
 
+    # 104d (kit item IN-20261126231943-8b15): a web host started by a test step whose own parent then exited
+    # outlived G26.T647's grade, because a parent-id tree walk cannot reach it. Fixture: the grader starts a middle
+    # process that starts a sleeper and exits at once, then the grader hangs; after the timeout the sleeper is gone.
+    $pid104d = Join-Path $Scratch 'grader104d.orphan.pid'
+    $g104d = @'
+param([string]$Root)
+$m = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', "`$c = Start-Process pwsh -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 300'; Set-Content -LiteralPath 'PIDFILE' -Value `$c.Id"
+$m.WaitForExit()
+'FAIL C1'
+Start-Sleep -Seconds 90
+exit 1
+'@ -replace 'PIDFILE', $pid104d
+    $r104d = New-Repo 'r104d' @{ 'G1.A' = $g104d }; $repos += $r104d
+    $env:STREAM_BEAT_SECONDS = '1'; $env:STREAM_GRADER_TIMEOUT_SECONDS = '12'
+    try { $o104d = @(& "$S\Invoke-Grader.ps1" -Repo $r104d -Task G1.A -Root $r104d -Label red -Only grader -ExpectRed -BeatSession integ-104d 3>$null); $c104d = $LASTEXITCODE }
+    finally { Remove-Item Env:\STREAM_BEAT_SECONDS, Env:\STREAM_GRADER_TIMEOUT_SECONDS -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 500
+    $orph104d = if (Test-Path $pid104d) { Get-Process -Id ([int](Get-Content $pid104d)) -ErrorAction SilentlyContinue } else { $null }
+    Case '104d the timeout also ends a grader descendant whose parent already exited' ($c104d -eq 8 -and (Test-Path $pid104d) -and -not $orph104d) "exit=$c104d pidfile=$(Test-Path $pid104d) orphan=$(if ($orph104d) { $orph104d.Id } else { 'gone' })"
+    if ($orph104d) { Stop-Process -Id $orph104d.Id -Force -ErrorAction SilentlyContinue }
+
     # 104c: the grader's stdin is an empty file, so a child that reads input (npx's install prompt, Read-Host) gets
     # end-of-input instead of waiting on a hidden console. Run detached and hidden, the way the runner's units do.
     $g104c = "param([string]`$Root)`n`$in = [Console]::In.ReadToEnd()`n'FAIL C1 read ' + `$in.Length + ' chars'`nexit 1"
@@ -5088,6 +5245,46 @@ if ($Mode -eq 'retest') { exit 0 } else { exit 1 }
     $beats106 = @(if (Test-Path $b106) { Get-Content $b106 | Where-Object { $_ } })
     $moved106 = $beats106.Count -eq 2 -and [string]$beats106[1] -gt [string]$beats106[0]
     Case '106 the runner beats the unit''s claim while it waits on a permission prompt' $moved106 "beats=$($beats106 -join ' -> ') out=$(($o106 | Select-Object -Last 3) -join ' | ')"
+
+    # 106b (kit item IN-20261124021651-7821): a build unit claimed G26.T906, beat once, then worked 45 min in a blocking
+    # Agent call with no beat, and the watchdog broke the live claim. The runner beats the unit's claims while its
+    # transcripts grow, a subagent's included, and stops when they stop. Fixture: the stub claims, writes its main
+    # transcript, reads the beat, writes only a subagent transcript for 5 s, reads it, idles 4 s, reads it again.
+    $r106b = New-Repo 'runner106b' ([ordered]@{ 'G1.T' = (ContentGrader 'G1.T' 'done') }); $repos += $r106b; Open-Gate $r106b stream-kit
+    $proj106b = Join-Path $Scratch 'projects106b'; $pd106b = Join-Path $proj106b 'D--some-repo'; New-Item -ItemType Directory -Path $pd106b -Force | Out-Null
+    $ai106b = Join-Path $Scratch 'ai-stub106b.ps1'; Set-Content -LiteralPath $ai106b -Value @('exit 0')
+    $cl106b = Join-Path $Scratch 'claude-stub106b.ps1'; $b106b = Join-Path $Scratch 'claude-stub106b.beats.txt'
+    $readBeat106b = "((Get-Content -Raw (Join-Path '$r106b' '.streams\tasks.json') | ConvertFrom-Json -DateKind String).tasks | Where-Object { `$_.id -eq 'G1.T' }).claim.beat"
+    Set-Content -LiteralPath $cl106b -Value @(
+        "`$i = [array]::IndexOf(`$args, '--session-id'); `$sid = if (`$i -ge 0) { `$args[`$i + 1] } else { 'none' }"
+        "`$t = Join-Path '$pd106b' (`$sid + '.jsonl'); `$sd = Join-Path '$pd106b' (`$sid + '\subagents'); New-Item -ItemType Directory -Path `$sd -Force | Out-Null"
+        "& '$S\Claim-Task.ps1' -Repo '$r106b' -Role build -Session `$env:STREAM_UNIT_SESSION | Out-Null"
+        "Set-Content -LiteralPath `$t -Value '{""type"":""user"",""message"":{""content"":""go""}}'"
+        'Start-Sleep -Seconds 3'
+        "Add-Content -LiteralPath '$b106b' -Value ($readBeat106b)"
+        "1..10 | ForEach-Object { Add-Content -LiteralPath (Join-Path `$sd 'agent-1.jsonl') -Value '{""type"":""assistant""}'; Start-Sleep -Milliseconds 500 }"
+        'Start-Sleep -Seconds 3'
+        "Add-Content -LiteralPath '$b106b' -Value ($readBeat106b)"
+        'Start-Sleep -Seconds 4'
+        "Add-Content -LiteralPath '$b106b' -Value ($readBeat106b)"
+        "Set-Content -LiteralPath `$env:STREAM_UNIT_OUT -Value '{""result"":""stub106b"",""is_error"":false,""num_turns"":1,""total_cost_usd"":0,""outcome"":""idle""}'"
+        'exit 0')
+    $prevWt106b = $env:WT_SESSION; $prevBlock106b = $env:WAVETERM_BLOCKID; $prevPane106b = $env:WEZTERM_PANE
+    Remove-Item Env:\WT_SESSION, Env:\WAVETERM_BLOCKID, Env:\WEZTERM_PANE -ErrorAction SilentlyContinue
+    $env:STREAM_RUNNER_AI = $ai106b; $env:STREAM_RUNNER_CLAUDE = $cl106b; $env:STREAM_BEAT_SECONDS = '1'; $env:STREAM_CLAUDE_PROJECTS = $proj106b; $env:STREAM_RUNNER_QUOTA_CHECK_SECONDS = '1'
+    try {
+        $job106b = Start-ThreadJob -ScriptBlock { param($s, $r) & "$s\Start-StreamRunner.ps1" -Repo $r -Role kit -Live -IntervalSeconds 1 -UnitTimeoutSeconds 60 -MaxRuns 1 } -ArgumentList $S, $r106b
+        $null = Wait-Job $job106b -Timeout 90
+        $o106b = @(Receive-Job $job106b -Keep 3>$null); Stop-Job $job106b -ErrorAction SilentlyContinue; Remove-Job $job106b -Force -ErrorAction SilentlyContinue
+    } finally {
+        Remove-Item Env:\STREAM_RUNNER_AI, Env:\STREAM_RUNNER_CLAUDE, Env:\STREAM_BEAT_SECONDS, Env:\STREAM_CLAUDE_PROJECTS, Env:\STREAM_RUNNER_QUOTA_CHECK_SECONDS -ErrorAction SilentlyContinue
+        if ($null -ne $prevWt106b) { $env:WT_SESSION = $prevWt106b }
+        if ($null -ne $prevBlock106b) { $env:WAVETERM_BLOCKID = $prevBlock106b }
+        if ($null -ne $prevPane106b) { $env:WEZTERM_PANE = $prevPane106b }
+    }
+    $beats106b = @(if (Test-Path $b106b) { Get-Content $b106b | Where-Object { $_ } })
+    $ok106b = $beats106b.Count -eq 3 -and [string]$beats106b[1] -gt [string]$beats106b[0] -and [string]$beats106b[2] -eq [string]$beats106b[1]
+    Case '106b the runner beats a working unit''s claim while a subagent transcript grows, and stops when it goes quiet' $ok106b "beats=$($beats106b -join ' -> ') out=$(($o106b | Select-Object -Last 3) -join ' | ')"
 
     # 107 (kit item IN-20261010145324-4e04): retest-G4-3 built its own Playwright command and dropped the env the leg
     # sets (NODE_USE_SYSTEM_CA), so its preflight died on 'self-signed certificate' and 6 failed tests counted as
@@ -5307,6 +5504,7 @@ if ($st -eq 'expected') { exit 0 } else { "STREAM_T107='$env:STREAM_T107'"; exit
     Remove-Item Env:\STREAM_RUNNER_BUSY_RETRY_SECONDS -ErrorAction SilentlyContinue
     $t112 = $o112 -join "`n"
     Case '112 a pre-stage that loses the lock race retries (BUSY-RETRY), never backs off, and launches once the lock is free' ([bool]$done112 -and (Test-Path $ready112) -and $t112 -match 'PRESTAGE-BUSY .*lock busy for 2s' -and $t112 -match 'BUSY-RETRY \d+ s' -and $t112 -notmatch 'BACKOFF' -and $t112 -notmatch 'PRESTAGE-FAILED' -and $t112 -match 'PRESTAGE \S+ claimed G1\.L' -and $t112 -match ' EXIT 0 outcome built .* ok -> ') "finished=$([bool]$done112) out=$($o112 -join ' | ')"
+    Case '112a a claim release that throws after a failed pre-stage is shown (RELEASE-FAILED) and tried once more' ($t112 -match 'RELEASE-FAILED \S+ \(try 1 of 2\) : .*lock busy' -and $t112 -match 'RELEASE-FAILED \S+ \(try 2 of 2\)') "out=$($o112 -join ' | ')"
     Case '112b runner tab: a build GATE line is followed by a plain line naming the row it claims' (($t112 -match '(?m)^\d\d:\d\d:\d\d GATE claimable 1 \(G1\.L\)') -and ($t112 -match '(?m)^  doing      : 1 ticketed row\(s\) are ready to build; this runner claims the first \(G1\.L\) and starts a build session$')) "out=$($o112 -join ' | ')"
 
     # ---- 112c. A runner leaving a usage-limit hold says so in its state file before the pre-stage (kit item

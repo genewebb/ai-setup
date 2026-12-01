@@ -1,6 +1,6 @@
 ---
 name: stream-integrate
-description: v0.24. Stream kit skill 4 of 5. It runs unattended, never prompts, and there is only ever one running per repo. It wakes at least every 10 minutes, even while a suite run is going, and each cycle first handles the oldest open item in its inbox (.streams\inbox\stream-integrate.md), then applies each built, verified patch to the dirty main tree as soon as it is ready and re-runs that task's grader there. When a whole group is integrated it starts one Tier 2 run (Start-SuiteRun.ps1, in a snapshot of main, so main stays open), the scripts screen flaky tests and attribute failures to fix tasks, a Tier 3 retest runs only the failed tests once the fixes land, and Test-GroupClose.ps1 says when the group may close; then it activates the next group (Activate-Group.ps1). Use for /stream-integrate (run under /loop), /stream-integrate once, /stream-integrate gate <task> pass|fail "<note>", /stream-integrate status.
+description: v0.26. Stream kit skill 4 of 5. It runs unattended, never prompts, and there is only ever one running per repo. It wakes at least every 10 minutes, even while a suite run is going, and each cycle first handles the oldest open item in its inbox (.streams\inbox\stream-integrate.md), then applies each built, verified patch to the dirty main tree as soon as it is ready and re-runs that task's grader there. When a whole group is integrated it starts one Tier 2 run (Start-SuiteRun.ps1, in a snapshot of main, so main stays open), the scripts screen flaky tests and attribute failures to fix tasks, a Tier 3 retest runs only the failed tests once the fixes land, and Test-GroupClose.ps1 says when the group may close; then it activates the next group (Activate-Group.ps1). Use for /stream-integrate (run under /loop), /stream-integrate once, /stream-integrate gate <task> pass|fail "<note>", /stream-integrate status.
 ---
 
 # stream-integrate
@@ -116,6 +116,8 @@ and leaves it built. With more than one focus group, "the focus group" in the st
    - every `dependsOn` task is `integrated` or `done`.
 
    Dependency order keeps each patch's base true. Run ONE `Integrate-Patch.ps1` at a time: a second run while one is going prints `DRAIN-BUSY` (exit 4) and does nothing, so wait for the first to print its outcome before starting the next.
+
+   Run `Integrate-Patch.ps1` and `Invoke-IntegratorRun.ps1` from the PowerShell tool, not the Bash tool: Git Bash enables SeBackupPrivilege and SeRestorePrivilege, which bypass deny ACLs. The scripts turn both off on their own token at start, but a command you run beside them from Git Bash keeps them.
    - **BASE-STALE** (before any apply; 2026-10-18 dependency review F1): the builder's base stacked its built dependencies' patches and recorded their hashes (`base.deps`). A dependency that bounced and was rebuilt since landed a DIFFERENT patch, so this row's verifier graded against code that is not on main even when its own patch still applies. The row goes to `ticketed` with the patch kept; the next build restores it on the true base (`Restore-TaskPatch.ps1`) and re-verifies.
    - **Batch drain (`drain.batchMax` > 1 in `.streams\config.json`, default 1; kit item IN-20261106155331-d772)**: `Integrate-Patch.ps1` may land up to N ready rows with disjoint paths as one combined apply, graded row by row, one `COMMITTED` line per row and one `PUSHED BATCH` line. `BATCH-RED <ids> (red: <id>); draining singly` means the batch was reversed with no state written and the first row then drained alone: read that row's own outcome line as usual. The owner sets the value; do not change it.
 2. Run `git -C <repo> apply --check --binary <patch>`.
@@ -134,7 +136,8 @@ and leaves it built. With more than one focus group, "the focus group" in the st
      - **SUSPECT** (grader defect): every clause red on main passed in the builder's worktree log
        (`<task>.grader.wt.txt`) under the same grader (`GRADER sha`), and main held exactly the worktree's content for
        the patch's files. A clause like that can't pass after any `git apply` (file times, tree-local state). The task
-       goes to `planned` with the patch kept, and a line goes to `owner\questions.md`. An author writes a portable
+       goes to `planned` with the patch kept, and an `applied default:` line goes to `decisions.md` (never the owner
+       queue: the default is already applied; kit item IN-20261124144922-836f). An author writes a portable
        grader; the builder then lays the kept patch down and re-verifies, and does not rebuild.
      - **CHECK-SUSPECT**: the same evidence on a row graded by its builder check alone (`artifacts.check`, no
        `artifacts.grader`). An author may not edit a check, so the task goes to `ticketed` with the patch kept and a
@@ -182,8 +185,10 @@ two tests when its variable is missing (`requireEnv`), and its describe is seria
 live-view test after it. Set them in the leg's own command: `SM_VISUAL_OUT` = `<repo>\.streams\logs\<group>.suites.{run}.visual`,
 `SM_LIVE_VIEW_OUT` = `<repo>\.streams\logs\<group>.suites.{run}.live-view`, and `SM_MOCKUP_HOME` only when the owner's
 environment already sets it (nothing in the tree records the mockup folder, so never invent one). When it is unset, the
-first test fails on its named precondition: record that once in `.streams\owner\questions.md` as an environment gap,
-never a fix task (kit item IN-20261004201117-351d).
+first test fails on its named precondition: record that once in `.streams\owner\questions.md` as an environment gap
+(`ESCALATE <task> | SM_MOCKUP_HOME unset | no safe default: the owner names the mockup folder`), never a fix task
+(kit item IN-20261004201117-351d). Any decision the integrator takes with a safe default is logged as an
+`applied default:` line in `decisions.md`, never in the owner queue (kit item IN-20261124144922-836f).
 
 **The completion run.** When every `code`, `docs` and `mockup` row of the focus set is `integrated` (EXCEPT a row whose
 `dependsOn` names the group's integration task: it is built from the green run, planner ruling IN-20260930190044-8bf9),
