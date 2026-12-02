@@ -26,7 +26,7 @@
 # released, outside the focus), the last unit's session, outcome, row, minutes and cost, this runner's tally, and when
 # it looks again; the block repeats when the reason changes and a one-line "still idle" every -IntervalSeconds. The
 # same report is in the state file (idle, lastUnit, tally). TIMED roles (integrate 600 s, plan 600 s, kit 600 s,
-# status 900 s, coordinator 1200 s) launch once per interval, measured start to start.
+# status 300 s (owner 2026-12-01: page every 5 minutes), coordinator 1200 s) launch once per interval, measured start to start.
 #
 # PRE-STAGE (2026-10-06 prestage-runner-design 3.2). A work unit used to start with 10 to 20 tool calls of board
 # plumbing - inbox list and take, lessons read, claim, worktree, kept-patch restore, author-grader RED - each paid at
@@ -111,7 +111,7 @@ $mode = if ($Live) { 'live' } elseif ($Stream) { 'stream' } else { 'print' }
 
 # author and build: the FALLBACK gate re-check while the runner watches the board files (Wait-ForBoardChange); a write
 # to tasks.json or the role's inbox re-checks the gate within seconds whatever this says.
-$defaults = @{ author = 300; build = 300; integrate = 600; plan = 600; kit = 600; status = 900; coordinator = 1200 }
+$defaults = @{ author = 300; build = 300; integrate = 600; plan = 600; kit = 600; status = 300; coordinator = 1200 }
 if ($IntervalSeconds -le 0) { $IntervalSeconds = $defaults[$Role] }
 # A build unit is limited to 90 minutes, not the 45-minute build CLAIM limit: the claim limit is about beats, and a
 # live unit's claims are beaten by the runner while its transcripts grow (Get-UnitActivityTime). A build with two verifier rounds outruns 45 minutes, and on 2026-10-04 units were killed mid-build at

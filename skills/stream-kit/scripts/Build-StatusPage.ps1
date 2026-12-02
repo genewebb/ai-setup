@@ -289,7 +289,7 @@ function IpBar([object[]] $ts, [string] $cls, [string] $who) {
   '<div class="ip" title="' + (E $tip) + '"><div class="ip-track"><i class="' + $cls + '" style="width:' + $w + '%"></i></div><b>' + $n + '</b></div>'
 }
 W '<section><h2>Priority categories</h2>'
-W '<style>.ip{display:flex;align-items:center;gap:4px;font-size:11px;line-height:1}.ip+.ip{margin-top:3px}.ip-track{flex:1;min-width:44px;height:7px;border-radius:2px;background:var(--line);overflow:hidden}.ip-track i{display:block;height:100%}.ip-a{background:#e6b800}.ip-b{background:#2f9e44}.ip b{min-width:14px;text-align:right}</style>'
+W '<style>.ip{display:flex;align-items:center;gap:4px;font-size:11px;line-height:1}.ip+.ip{margin-top:3px}.ip-track{flex:1;min-width:44px;height:7px;border-radius:2px;background:var(--line);overflow:hidden}.ip-track i{display:block;height:100%}.ip-a{background:#e6b800}.ip-b{background:#2f9e44}.ip b{min-width:14px;text-align:right}table.cats td.fin{min-width:200px;max-width:280px}table.cats td.fin .pill{white-space:normal;line-height:1.35}table.cats td.fin .mono{overflow-wrap:anywhere;font-size:11px}</style>'
 # Totals line (owner ask 2026-10-16): the All categories sums in one line under the title, before the table, so the
 # board's whole position reads without scrolling to the table's last row. It counts EVERY category, the paused ones
 # below the line included, exactly as the All categories row does. The sums are known only once the rows are drawn, so
@@ -328,7 +328,7 @@ foreach ($r in $catRows) {
   $cf = $cg.forecast
   W ('<td class="num">' + (Dur $cf.remainingMinutes) + '</td>')
   W ('<td class="num">' + $cf.ratePerHour + ' <small class="muted">min/h</small><div class="muted mono">' + $cf.landedInWindow + ' in ' + $cf.windowHours + 'h' + $(if ([double]$cf.outageHours -gt 0) { ', ' + $cf.outageHours + 'h outage out' } else { '' }) + '</div></td>')
-  W ('<td>' + (FinCell $cf) + '</td>')
+  W ('<td class="fin">' + (FinCell $cf) + '</td>')
   W '</tr>'
 }
 $catTotAll = $catDoneAll + $catTogoAll
@@ -356,7 +356,7 @@ W ('<td class="bar-cell"><div class="bar"><i class="s-done" style="width:' + $ca
 $bf = $model.forecast
 W ('<td class="num">' + (Dur $bf.remainingMinutes) + '</td>')
 W ('<td class="num">' + $bf.ratePerHour + ' <small class="muted">min/h</small></td>')
-W ('<td>' + (FinCell $bf) + '</td>')
+W ('<td class="fin">' + (FinCell $bf) + '</td>')
 W '</tr>'
 W '</tbody></table></div>'
 $ltpTot = if ($ltpNone -and $ltpNone.known) { [string]$ltpNone.total } else { '?' }
