@@ -162,8 +162,8 @@ W ('<a class="tile owner" href="#owner-prompts"><b>' + $promptCount + '</b><span
 # than only inside the category table. The date is the headline; the distance from now is the label under it.
 $bfTile = $model.forecast
 $bfDate = FinDate $bfTile
-if ($bfDate) { W ('<div class="tile"><b>' + $bfDate.ToString('dd MMM') + '</b><span>all done &middot; in ' + (Dur $bfTile.predictedMinutes) + '</span></div>') }
-else { W ('<div class="tile"><b>&mdash;</b><span>all done &middot; no date</span></div>') }
+if ($bfDate) { W ('<div class="tile"><b>' + $bfDate.ToString('dd MMM') + '</b><span>current release done &middot; in ' + (Dur $bfTile.predictedMinutes) + '</span></div>') }
+else { W ('<div class="tile"><b>&mdash;</b><span>current release done &middot; no date</span></div>') }
 W '</div></section>'
 # Live SESSIONS per role, beside the task buckets. The building tile counts tasks, and a builder between tasks (verifier
 # handoff, release, next claim) holds none, so "building 3" read as three builders while six were running.
@@ -231,18 +231,35 @@ foreach ($fid in $focusIdsTop) {
   # Select-Object, not [0]: a focus id the board does not carry returns an EMPTY array here, and under Set-StrictMode
   # (which a caller can impose on this script) [0] on an empty array throws and no page is written at all.
   $cg = @($model.groups | Where-Object { $_.id -eq $fid -and $_.state -ne 'closed' }) | Select-Object -First 1
-  if ($cg) { $n++; $catRows += @{ g = $cg; label = "$n. " + (E $cg.name) } }
+  if ($cg) { $n++; $catRows += @{ g = $cg; below = $false; label = "$n. " + (E $cg.name) } }
 }
-# A blue separator row ("Goals completed", styled like the red below-the-line row) sits between the in-progress list and the completed groups.
-$doneAt = $catRows.Count
-foreach ($cg in $model.groups) {
-  if ($cg.state -eq 'closed') { $catRows += @{ g = $cg; label = (E $cg.name) + ' <span class="muted">(completed)</span>' } }
+# RELEASE TIERS (owner ruling 2026-12-01 22:20 EST): under the focus list come, in this order,
+#   1. "Below the line": open groups of the CURRENT release (no version prefix) left out of the focus, so not worked now;
+#   2. one separator per later release, from a group name that starts "v<N>:" (e.g. "v2: AI agents"), lowest N first;
+#   3. "Goals completed" (the closed groups) LAST.
+# $sepAt maps a row index to the separator rows drawn before that row.
+$sepAt = @{}
+function AddSep([int] $at, [string] $cls, [string] $text) {
+  if (-not $sepAt.ContainsKey($at)) { $sepAt[$at] = @() }
+  $sepAt[$at] += @{ cls = $cls; text = $text }
 }
-foreach ($cg in $model.groups) {
-  if ($cg.state -ne 'closed' -and $focusIdsTop -notcontains [string]$cg.id) { $catBelow += @{ g = $cg; label = (E $cg.name) + ' <span class="muted">(paused)</span>' } }
+function TierOf($g) { if ([string]$g.name -match '^v(\d+)\s*:') { [int]$Matches[1] } else { 0 } }
+$openOut = @($model.groups | Where-Object { $_.state -ne 'closed' -and $focusIdsTop -notcontains [string]$_.id })
+$catBelow = @($openOut | Where-Object { (TierOf $_) -eq 0 })
+if ($catBelow.Count) {
+  AddSep $catRows.Count 'prio-line' ('Below the line &mdash; current release, not on the priority list, not being worked: ' + (E ((@($catBelow | ForEach-Object { [string]$_.id })) -join ', ')))
+  foreach ($cg in $catBelow) { $catRows += @{ g = $cg; below = $true; label = (E $cg.name) + ' <span class="muted">(paused)</span>' } }
 }
-$lineAt = $catRows.Count
-$catRows += $catBelow
+foreach ($tier in @($openOut | ForEach-Object { TierOf $_ } | Where-Object { $_ -gt 0 } | Sort-Object -Unique)) {
+  $tg = @($openOut | Where-Object { (TierOf $_) -eq $tier })
+  AddSep $catRows.Count 'prio-ver' ("v$tier &mdash; later release, not being worked: " + (E ((@($tg | ForEach-Object { [string]$_.id })) -join ', ')))
+  foreach ($cg in $tg) { $catRows += @{ g = $cg; below = $true; label = (E $cg.name) } }
+}
+$closedGroups = @($model.groups | Where-Object { $_.state -eq 'closed' })
+if ($closedGroups.Count) {
+  AddSep $catRows.Count 'prio-done' 'Goals completed'
+  foreach ($cg in $closedGroups) { $catRows += @{ g = $cg; below = $false; label = (E $cg.name) + ' <span class="muted">(completed)</span>' } }
+}
 $catDoneAll = 0; $catTogoAll = 0; $catWaitAll = 0; $catFreeAll = 0
 # Where the to-go work sits in the pipeline, per category: authoring (a live author is writing the ticket), ticketed
 # (ready for a builder), building, built (waiting for the integrator) and blocked. The owner asked to see what each
@@ -255,27 +272,39 @@ function PipeCell([object[]] $ts, [string] $cls) {
   if ($n -eq 0) { return '<td class="num muted">0</td>' }
   '<td class="num ' + $cls + '" title="' + (E ((@($ts | ForEach-Object { [string]$_.id }) | Sort-Object) -join ', ')) + '">' + $n + '</td>'
 }
+# IN PROGRESS mini bars (owner 2026-12-01 22:33 EST): per category, a yellow bar for author work in progress (ticketing:
+# a live author is writing the ticket) and a green bar for builder work in progress (building). Both scale to the largest
+# count on the table so the rows compare at a glance.
+$ipMax = 1
+foreach ($gq in @($model.groups)) {
+  foreach ($bq in 'ticketing', 'building') {
+    $nq = @($model.tasks | Where-Object { $_.group -eq $gq.id -and $_.bucket -eq $bq }).Count
+    if ($nq -gt $ipMax) { $ipMax = $nq }
+  }
+}
+function IpBar([object[]] $ts, [string] $cls, [string] $who) {
+  $n = @($ts).Count
+  $w = if ($n -gt 0) { [math]::Max(6, [int][math]::Round(100 * $n / $ipMax)) } else { 0 }
+  $tip = if ($n -gt 0) { $who + ' ' + $n + ': ' + ((@($ts | ForEach-Object { [string]$_.id }) | Sort-Object) -join ', ') } else { $who + ' 0' }
+  '<div class="ip" title="' + (E $tip) + '"><div class="ip-track"><i class="' + $cls + '" style="width:' + $w + '%"></i></div><b>' + $n + '</b></div>'
+}
 W '<section><h2>Priority categories</h2>'
+W '<style>.ip{display:flex;align-items:center;gap:4px;font-size:11px;line-height:1}.ip+.ip{margin-top:3px}.ip-track{flex:1;min-width:44px;height:7px;border-radius:2px;background:var(--line);overflow:hidden}.ip-track i{display:block;height:100%}.ip-a{background:#e6b800}.ip-b{background:#2f9e44}.ip b{min-width:14px;text-align:right}</style>'
 # Totals line (owner ask 2026-10-16): the All categories sums in one line under the title, before the table, so the
 # board's whole position reads without scrolling to the table's last row. It counts EVERY category, the paused ones
 # below the line included, exactly as the All categories row does. The sums are known only once the rows are drawn, so
 # the line is inserted at this offset afterwards. Its labels are the table's column names.
 $catTotLineAt = $sb.Length
-W '<style>table.cats tr.prio-line td{border-top:5px solid var(--accent);border-bottom:1px solid var(--accent);padding:8px 10px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em;font-size:12px}table.cats tr.below td{opacity:.72}table.cats tr.prio-done td{border-top:5px solid var(--ticketed);border-bottom:1px solid var(--ticketed);padding:8px 10px;font-weight:700;color:var(--ticketed);text-transform:uppercase;letter-spacing:.04em;font-size:12px}</style>'
-W ('<div class="scroll"><table class="cats"><thead><tr><th>Category</th><th>Done</th><th>To go</th><th>&mdash; waiting</th><th>&mdash; free</th>' + (($pipeBuckets | ForEach-Object { '<th>' + $pipeLabels[$_] + '</th>' }) -join '') + '<th>Total</th><th id="left-to-plan">Left to plan</th><th>Progress</th><th>Work left</th><th>Rate</th><th>Predicted finish</th></tr></thead><tbody>')
+W '<style>table.cats tr.prio-line td{border-top:5px solid var(--accent);border-bottom:1px solid var(--accent);padding:8px 10px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em;font-size:12px}table.cats tr.below td{opacity:.72}table.cats tr.prio-ver td{border-top:3px dashed var(--muted);border-bottom:1px solid var(--muted);padding:8px 10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;font-size:12px}table.cats tr.prio-done td{border-top:5px solid var(--ticketed);border-bottom:1px solid var(--ticketed);padding:8px 10px;font-weight:700;color:var(--ticketed);text-transform:uppercase;letter-spacing:.04em;font-size:12px}</style>'
+W ('<div class="scroll"><table class="cats"><thead><tr><th>Category</th><th>Done</th><th>To go</th><th>&mdash; waiting</th><th>&mdash; free</th>' + (($pipeBuckets | ForEach-Object { '<th>' + $pipeLabels[$_] + '</th>' }) -join '') + '<th>Total</th><th id="left-to-plan">Left to plan</th><th title="yellow: author work in progress; green: builder work in progress">In progress</th><th>Progress</th><th>Work left</th><th>Rate</th><th>Predicted finish</th></tr></thead><tbody>')
 $rowIx = 0
 foreach ($r in $catRows) {
-  if ($rowIx -eq $doneAt -and $doneAt -lt $lineAt) {
-    W ('<tr class="prio-done"><td colspan="' + (11 + $pipeBuckets.Count) + '">Goals completed</td></tr>')
-  }
-  if ($rowIx -eq $lineAt) {
-    $belowIds = @($catBelow | ForEach-Object { [string]$_.g.id })
-    W ('<tr class="prio-line"><td colspan="' + (11 + $pipeBuckets.Count) + '">Below the line &mdash; not on the priority list, not being worked' +
-       $(if ($belowIds.Count) { ': ' + (E ($belowIds -join ', ')) } else { '' }) + '</td></tr>')
+  if ($sepAt.ContainsKey($rowIx)) {
+    foreach ($sep in $sepAt[$rowIx]) { W ('<tr class="' + $sep.cls + '"><td colspan="' + (12 + $pipeBuckets.Count) + '">' + $sep.text + '</td></tr>') }
   }
   $rowIx++
   $cg = $r.g
-  $rowClass = if ($rowIx -gt $lineAt) { ' class="below"' } else { '' }
+  $rowClass = if ($r.below) { ' class="below"' } else { '' }
   $cDone = 0; foreach ($s in $doneStates) { $cDone += [int]$cg.counts.$s }
   # Retired rows (withdrawn, landed nothing) are neither done nor to go, so they stay out of the total and the progress.
   $cTot = 0;  foreach ($s in $states)     { if ($s -ne 'retired') { $cTot  += [int]$cg.counts.$s } }
@@ -294,6 +323,7 @@ foreach ($r in $catRows) {
   foreach ($b in $pipeBuckets) { $bt = @($cTogoTasks | Where-Object { $_.bucket -eq $b }); $pipeAll[$b] += $bt.Count; W (PipeCell $bt '') }
   W ('<td class="num">' + $cTot + '</td>')
   W (LeftToPlanCell $model.leftToPlan ([string]$cg.id))
+  W ('<td>' + (IpBar @($cTogoTasks | Where-Object { $_.bucket -eq 'ticketing' }) 'ip-a' 'authoring') + (IpBar @($cTogoTasks | Where-Object { $_.bucket -eq 'building' }) 'ip-b' 'building') + '</td>')
   W ('<td class="bar-cell"><div class="bar"><i class="s-done" style="width:' + $cPct + '%" title="done ' + $cDone + ' of ' + $cTot + '"></i></div><span class="pct">' + $cPct + '%</span></td>')
   $cf = $cg.forecast
   W ('<td class="num">' + (Dur $cf.remainingMinutes) + '</td>')
@@ -310,7 +340,7 @@ W '<tr>'
 W ('<td class="name">Not in any group' + $(if ($ltpNone -and @($ltpNone.notInGroupFiles).Count) { ' <span class="muted mono" title="' + (E (@($ltpNone.notInGroupFiles) -join ', ')) + '">' + @($ltpNone.notInGroupFiles).Count + ' requirements</span>' } else { '' }) + '</td>')
 foreach ($i in 1..(4 + $pipeBuckets.Count + 1)) { W '<td class="num muted">&mdash;</td>' }
 W (LeftToPlanCell $ltpNone 'none')
-foreach ($i in 1..4) { W '<td class="muted">&mdash;</td>' }
+foreach ($i in 1..5) { W '<td class="muted">&mdash;</td>' }
 W '</tr>'
 W '<tr class="total">'
 W '<td class="name">All categories</td>'
@@ -321,6 +351,7 @@ W ('<td class="num">' + $catFreeAll + '</td>')
 foreach ($b in $pipeBuckets) { W ('<td class="num">' + $pipeAll[$b] + '</td>') }
 W ('<td class="num">' + $catTotAll + '</td>')
 W $(if ($ltpNone -and $ltpNone.known) { '<td class="num">' + $ltpNone.total + '</td>' } else { '<td class="num muted" title="' + (E $(if ($ltpNone) { 'unknown: ' + [string]$ltpNone.reason } else { 'unknown' })) + '">?</td>' })
+W ('<td class="num"><span style="color:#b38f00">' + $pipeAll['ticketing'] + '</span> / <span style="color:#2f9e44">' + $pipeAll['building'] + '</span></td>')
 W ('<td class="bar-cell"><div class="bar"><i class="s-done" style="width:' + $catPctAll + '%" title="done ' + $catDoneAll + ' of ' + $catTotAll + '"></i></div><span class="pct">' + $catPctAll + '%</span></td>')
 $bf = $model.forecast
 W ('<td class="num">' + (Dur $bf.remainingMinutes) + '</td>')

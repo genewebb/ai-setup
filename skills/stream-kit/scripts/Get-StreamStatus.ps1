@@ -932,15 +932,22 @@ if ($depReview.Count) { $flags.Add("DEP-REVIEW: $($depReview.Count) root(s) hold
 # the maximum is taken, never a sum of independent dates. A group with no date leaves the board date open, and the
 # count of those is carried so the page can say so rather than quietly report the max of the groups that have one.
 # The board rate is the FOCUS rate: summing every group's own rate added the frozen groups' noise to it.
-$gPred = @($groups | Where-Object { $null -ne $_.forecast.predictedMinutes })
-$gNoPred = @($groups | Where-Object { $null -eq $_.forecast.predictedMinutes })
+# CURRENT RELEASE ONLY (owner ruling 2026-12-01 22:25 EST): the board date ("all done") counts only the groups of the
+# release being worked on. A group whose name starts "v<N>:" with N >= 2 belongs to a later release (the page draws it
+# under its own vN separator) and is left out of the date, the remaining minutes and the undated list. Closed groups
+# carry no remaining work either way.
+$relGroups = @($groups | Where-Object { -not ([string]$_.name -match '^v(\d+)\s*:' -and [int]$Matches[1] -ge 2) })
+$gPred = @($relGroups | Where-Object { $null -ne $_.forecast.predictedMinutes })
+$gNoPred = @($relGroups | Where-Object { $null -eq $_.forecast.predictedMinutes })
 $boardMinutes = if ($gPred.Count) { [int](($gPred | ForEach-Object { $_.forecast.predictedMinutes } | Measure-Object -Maximum).Maximum) } else { $null }
 $boardForecast = [ordered]@{
     predictedMinutes = $boardMinutes
     predictedAt = if ($null -ne $boardMinutes) { $now.AddMinutes($boardMinutes).ToString('yyyy-MM-ddTHH:mm:ssZ') } else { $null }
     drivenBy = if ($gPred.Count) { @($gPred | Sort-Object { $_.forecast.predictedMinutes } -Descending)[0].id } else { $null }
     groupsWithoutDate = @($gNoPred | ForEach-Object { $_.id })
-    remainingMinutes = [int](($groups | ForEach-Object { $_.forecast.remainingMinutes } | Measure-Object -Sum).Sum)
+    remainingMinutes = [int](($relGroups | ForEach-Object { $_.forecast.remainingMinutes } | Measure-Object -Sum).Sum)
+    releaseOnly = $true
+    laterReleaseGroups = @($groups | Where-Object { $relGroups -notcontains $_ } | ForEach-Object { $_.id })
     ratePerHour = [math]::Round((($focusGroups | ForEach-Object { $_.forecast.ratePerHour } | Measure-Object -Sum).Sum), 2)
     tasksPerHour = [math]::Round($capacity, 3)
     focusGroups = @($focusIds)
