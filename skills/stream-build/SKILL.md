@@ -1,6 +1,6 @@
 ---
 name: stream-build
-description: v0.19. Stream kit skill 3 of 5. Each cycle first takes the oldest actionable item from its inbox (.streams\inbox\stream-build.md). It runs unattended and never prompts; every decision a ticket leaves open is auto-accepted (the builder takes its own recommendation, logs it and keeps building) because the owner adjusts at manual testing. It claims ticketed tasks from .streams\tasks.json and builds each one in its own detached git worktree, with no branches and no commits. It proves RED first in that worktree, chooses and writes one test per acceptance clause plus the existing tests its change can break, records them as a runnable check, and hands off a write-set-limited patch with that record; a blind verifier subagent tries to refute it before the task is marked built. Use for /stream-build (run under /loop), /stream-build once, /stream-build status.
+description: v0.21. Stream kit skill 3 of 5. Each cycle first takes the oldest actionable item from its inbox (.streams\inbox\stream-build.md). It runs unattended and never prompts; every decision a ticket leaves open is auto-accepted (the builder takes its own recommendation, logs it and keeps building) because the owner adjusts at manual testing. It claims ticketed tasks from .streams\tasks.json and builds each one in its own detached git worktree, with no branches and no commits. It proves RED first in that worktree, chooses and writes one test per acceptance clause plus the existing tests its change can break, records them as a runnable check, and hands off a write-set-limited patch with that record; a blind verifier subagent tries to refute it before the task is marked built. Use for /stream-build (run under /loop), /stream-build once, /stream-build status.
 ---
 
 # stream-build
@@ -278,8 +278,7 @@ do the held item's work (an item). Never run them again.
        minutes with no history line on a 115 minute estimate. The builder found it and relaunched unaided; this rule
        is here so the next one does not need five hours to reach the same conclusion.
 8. **Hand off** (under the lock). Set `artifacts.patch`, `artifacts.verdict` and the base fingerprint, set state
-   `built`, clear the claim, and append history. Add the worktree path to `.streams\owner\worktrees.md` (task, path,
-   state). Go to step 2.
+   `built`, clear the claim, and append history. `Update-Task.ps1 -To built` (role build) appends the ledger line `- <task> | <base.worktree> | <utc> | built` to `.streams\owner\worktrees.md` itself and prints `LEDGER <task> built`: never write that file yourself. Readers hash its earlier bytes, and a `sed -i` fix of a hand-written `built` line on 2026-11-28 rewrote the whole 1.4 MB file and voided another row's pinned runs (kit item IN-20261128212914-2f46). Go to step 2.
 9. **Idle.** When nothing is claimable, end the cycle with ScheduleWakeup at about 1800 s (noop). Every wake re-reads
    the whole session context to find no work, so an idle session waking every 10 minutes cost about six full-context
    calls an hour for nothing (owner ruling 2026-10-03, cost review). A busy session still reads its inbox at the start
@@ -405,7 +404,7 @@ Every patch on speedmerchants follows these rules from the repo's `AGENTS.md` (A
 
 - Writes ONLY:
   - its own worktree;
-  - `.streams\patches\`, `.streams\logs\`, `.streams\verdicts\`, `.streams\owner\worktrees.md`, and its own row's
+  - `.streams\patches\`, `.streams\logs\`, `.streams\verdicts\`, `.streams\owner\worktrees.md` (only through `Update-Task.ps1 -To built`, step 8), and its own row's
     check `.streams\checks\<task>.ps1`;
   - the write-set paths of a task that delivers in place under `.streams` (see that section), and nothing else there;
   - `.streams\decisions.md`, only through `Update-Task.ps1 -AddWriteSet` (the script appends the line);

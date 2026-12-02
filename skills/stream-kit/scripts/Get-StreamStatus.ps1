@@ -640,6 +640,12 @@ if ($activity.units) {
         $utask = if ($sessClaim.ContainsKey($us)) { [string]$sessClaim[$us] } else { '-' }
         $flags.Insert(0, "OWNER-WAIT $us $utask $(Age $uw.ownerWait) min$(if ($uw['tab']) { " (tab $($uw['tab']))" }): runner unit waits on an owner permission prompt - answer or restart that tab: $(([string]$uw.ownerWhat).Substring(0, [Math]::Min(140, ([string]$uw.ownerWhat).Length)))")
     }
+    # A runner loads its scripts once per process, so a published fix never reaches it until it is restarted (kit item
+    # IN-20261129031230-25f8: six build runners kept running a fixed bug).
+    foreach ($us in @($activity.units.Keys | Sort-Object)) {
+        $uw = $activity.units[$us]; if (-not $uw['staleCode']) { continue }
+        $flags.Add("STALE-CODE $($uw['runner']) pid $($uw['pid'])$(if ($uw['tab']) { " (tab $($uw['tab']))" }) since $(Age $uw.staleCode) min: runner scripts changed after it started - restart that tab to load the published code")
+    }
 }
 # A row an author already holds is not waiting for one, so ticketing rows come out of the author demand. Without that
 # the board could read "4 tasks waiting for author" while all four were being written at that moment.

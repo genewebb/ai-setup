@@ -72,6 +72,7 @@ $manifest = ''
 $overlap = @()
 $added = @()
 $cascaded = @()
+$builtTree = ''
 trap { if ("$_" -like 'TRANSITION-REFUSED*') { Write-Output "$_"; exit 6 } else { break } }
 [void](Invoke-TasksLocked $P $Session {
     param($doc)
@@ -139,6 +140,8 @@ trap { if ("$_" -like 'TRANSITION-REFUSED*') { Write-Output "$_"; exit 6 } else 
     # A state move already wrote its note through Set-TaskState; writing it again doubled every moved row's history
     # entry (G3.T019 and G1.T12 carry each one twice).
     elseif ($Note -and -not $To -and -not $script:added.Count) { Add-History $t $Session $t.state $Note }
+    $tBase = if ($To -eq 'built' -and $Role -eq 'build') { $t['base'] } else { $null }
+    if ($tBase -and [string] $tBase['worktree']) { $script:builtTree = [string] $tBase['worktree'] }
     if ($Release) { $t.claim = $null }
     $doc
 })
@@ -146,6 +149,9 @@ if ($lost) { Write-Output "CLAIM-LOST $Task (no longer held by $Session)"; exit 
 if ($holdRefused) { Write-Output "REFUSED $Task : $holdRefused"; exit 2 }
 if ($overlap.Count) { $overlap | ForEach-Object { "WRITESET-OVERLAP $_" }; exit 7 }
 if ($manifest) { "MANIFEST $manifest" }
+# The builder's ledger line is written here, appended whole, because readers hash the ledger's earlier bytes: a builder
+# that wrote it by hand later fixed it with sed -i, which rewrote the whole file (kit item IN-20261128212914-2f46).
+if ($builtTree) { Add-LineTo $P.Worktrees ("- {0} | {1} | {2} | built" -f $Task, $builtTree, (Get-Now)); "LEDGER $Task built" }
 if ($added.Count) { Add-Decision $P $Session "$Task write set widened (auto-accepted): $($added -join ', ')$(if ($Note) { " -- $Note" })" }
 if ($cascaded.Count) { "DEP-MOVED noted on building dependent(s): $($cascaded -join ', ')" }
 "ok $Task"

@@ -26,7 +26,8 @@
 # for it, and a run started detached (Start-Process -WindowStyle Hidden) then waits on that prompt for ever, with no
 # grader and no beat. On 2026-10-09 a builder left out -Repo; the run sat 45 minutes and the watchdog broke the live
 # claim (kit item IN-20261009233639-e3a7). A missing one is MISSING-PARAM, exit 7, at once.
-# A beating run (-BeatSession) has a wall-clock limit, -TimeoutSeconds (STREAM_GRADER_TIMEOUT_SECONDS, else 3600). Past
+# A beating run (-BeatSession) has a wall-clock limit, -TimeoutSeconds (else the row's artifacts.timeoutSeconds, else
+# STREAM_GRADER_TIMEOUT_SECONDS, else 3600). Past
 # it the child grader and its whole process tree are ended, the log gets a GRADER-TIMEOUT line and the run exits 8, never
 # RED. The beat is what kept a hung run alive: on 2026-10-10 the runner's pre-stage grade of G4.T131 sat 2.4 hours on a
 # node child (`npx playwright test --list` in a worktree with no node_modules) while the beat kept the claim fresh, so
@@ -114,6 +115,17 @@ $code = 0
 $proc = $null
 $job = $null
 $timedOut = ''
+# A row whose check honestly runs long (several -Only parts in one process) names its own limit in
+# artifacts.timeoutSeconds, so the integrator's main grade, which passes no -TimeoutSeconds, honors it too (kit item
+# IN-20261128110531-b66a). Order: -TimeoutSeconds, then the row's field, then STREAM_GRADER_TIMEOUT_SECONDS, then 3600.
+if ($TimeoutSeconds -le 0) {
+    $rowLimit = 0
+    $rowRaw = Get-Field $t 'artifacts', 'timeoutSeconds'
+    if ($null -ne $rowRaw -and "$rowRaw" -ne '') {
+        if ([int]::TryParse("$rowRaw", [ref]$rowLimit) -and $rowLimit -gt 0 -and $rowLimit -le 86400) { $TimeoutSeconds = $rowLimit }
+        else { Write-Warning "NOTE $Task artifacts.timeoutSeconds '$rowRaw' is not a whole number of seconds from 1 to 86400; ignored" }
+    }
+}
 if ($TimeoutSeconds -le 0) { $TimeoutSeconds = if ($env:STREAM_GRADER_TIMEOUT_SECONDS) { [int]$env:STREAM_GRADER_TIMEOUT_SECONDS } else { 3600 } }
 # The child's redirect files get a name of their own per run (<log>.<pid>-<hex>.part/.err/.in), never the fixed <log>.part.
 # A grader's own children inherit those handles: on 2026-10-14 MSBuild nodes (/nodeReuse:true) and a speedy-web.dll the

@@ -843,14 +843,19 @@ $script:BuildReadyStates = @('built', 'integrated', 'done')
 # the built row's patch was cut on the old one and may not apply on the new one. The integrator sends such a row back
 # (BASE-STALE), and until then a claim only fails its pre-stage: G26.T309 took 5 claim and release pairs waiting on
 # G26.T290, built on the old G26.T289 patch (kit item IN-20261107202332-262e).
-function Test-DepsBaseReady($P, $doc, $Task, $Seen = @()) {
+# One call memoizes each built row's answer ($Memo), so a chain shared by many paths is walked once: without it the live
+# board made 13,138 path visits per status build and Get-StreamStatus ran past 3 min (kit item IN-20261130223550-4193).
+function Test-DepsBaseReady($P, $doc, $Task, $Seen = @(), [hashtable] $Memo = $null) {
+    if ($null -eq $Memo) { $Memo = @{} }
     foreach ($d in @($Task.dependsOn)) {
         if (-not $d -or $Seen -contains $d) { continue }
+        $k = [string]$d
+        if ($Memo.ContainsKey($k)) { if ($Memo[$k]) { continue } else { return $false } }
         $dt = Get-Task $doc $d
         if ($dt.state -in @('integrated', 'done')) { continue }
-        if ($dt.state -ne 'built') { return $false }
-        if (@(Get-DependencyBaseDrift $P $doc $dt | Where-Object { $_ }).Count) { return $false }
-        if (-not (Test-DepsBaseReady $P $doc $dt (@($Seen) + $d))) { return $false }
+        $ok = $dt.state -eq 'built' -and -not @(Get-DependencyBaseDrift $P $doc $dt | Where-Object { $_ }).Count -and (Test-DepsBaseReady $P $doc $dt (@($Seen) + $d) $Memo)
+        $Memo[$k] = [bool]$ok
+        if (-not $ok) { return $false }
     }
     $true
 }
@@ -858,15 +863,17 @@ function Test-BuildReady($P, $doc, $Task) {
     $Task.state -eq 'ticketed' -and $Task.kind -in $script:BuildKinds -and (Test-DepsBaseReady $P $doc $Task)
 }
 # The built rows under a task, through built rows only, whose stacked dependency patch has changed: one entry per row,
-# @{ dep; leaves }, for the words that say why a row waits. Empty when no such row exists.
-function Get-BaseDriftedDeps($P, $doc, $Task, $Seen = @()) {
+# @{ dep; leaves }, for the words that say why a row waits, each row once in walk order. Empty when no such row exists.
+function Get-BaseDriftedDeps($P, $doc, $Task, $Seen = @(), [hashtable] $Visited = $null) {
+    if ($null -eq $Visited) { $Visited = @{} }
     foreach ($d in @($Task.dependsOn)) {
-        if (-not $d -or $Seen -contains $d) { continue }
+        if (-not $d -or $Seen -contains $d -or $Visited.ContainsKey([string]$d)) { continue }
+        $Visited[[string]$d] = $true
         $dt = Get-Task $doc $d
         if ($dt.state -ne 'built') { continue }
         $drift = @(Get-DependencyBaseDrift $P $doc $dt | Where-Object { $_ })
         if ($drift.Count) { [ordered]@{ dep = [string]$d; leaves = @($drift | ForEach-Object { $_.leaf }) } }
-        Get-BaseDriftedDeps $P $doc $dt (@($Seen) + $d)
+        Get-BaseDriftedDeps $P $doc $dt (@($Seen) + $d) $Visited
     }
 }
 
@@ -878,9 +885,17 @@ function Get-BaseDriftedDeps($P, $doc, $Task, $Seen = @()) {
 # current patch is not the one the base was laid on: @{ dep; leaf; recorded; now } (now = 'gone' when the file is
 # missing). Empty when the row has no base.deps, or every hash matches. A SUSPECT bounce keeps the patch unchanged, so
 # it does not drift here.
+# Hashes are kept per path, write time and length, so an unchanged patch is read once per process.
+$script:FileHash16Cache = @{}
+$script:LeafToId = @{}; $script:LeafToPath = @{}; $script:LeafMapDoc = $null; $script:LeafMapCount = -1
 function Get-FileHash16([string] $Path) {
+    $fi = [IO.FileInfo]::new($Path)
+    $key = "$($fi.FullName)|$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
+    if ($script:FileHash16Cache.ContainsKey($key)) { return $script:FileHash16Cache[$key] }
     $sha = [Security.Cryptography.SHA256]::Create()
-    try { [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($Path))).Replace('-', '').Substring(0, 16) } finally { $sha.Dispose() }
+    try { $h = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($Path))).Replace('-', '').Substring(0, 16) } finally { $sha.Dispose() }
+    $script:FileHash16Cache[$key] = $h
+    $h
 }
 function Get-DependencyBaseDrift($P, $doc, $Task) {
     $out = [Collections.Generic.List[object]]::new()
@@ -896,11 +911,18 @@ function Get-DependencyBaseDrift($P, $doc, $Task) {
         $now = if (Test-Path -LiteralPath $f) { Get-FileHash16 $f } else { 'gone' }
         if ($now -eq $recorded) { continue }
         if ($null -eq $leafToId) {
-            $leafToId = @{}; $leafToPath = @{}
-            foreach ($t in $doc.tasks) {
-                $a = if ($t -is [Collections.IDictionary] -and $t.Contains('artifacts')) { $t['artifacts'] } else { $null }
-                $pp = if ($a -is [Collections.IDictionary] -and $a.Contains('patch') -and $a['patch']) { [string]$a['patch'] } else { '' }
-                if ($pp) { $lf = Split-Path -Leaf $pp; $leafToId[$lf] = [string]$t.id; $leafToPath[$lf] = $pp }
+            # Built once per doc and row count, as Get-Task's index is: a status build reached this scan per drifted row.
+            $cnt = @($doc.tasks).Count
+            if ([object]::ReferenceEquals($script:LeafMapDoc, $doc) -and $script:LeafMapCount -eq $cnt) {
+                $leafToId = $script:LeafToId; $leafToPath = $script:LeafToPath
+            } else {
+                $leafToId = @{}; $leafToPath = @{}
+                foreach ($t in $doc.tasks) {
+                    $a = if ($t -is [Collections.IDictionary] -and $t.Contains('artifacts')) { $t['artifacts'] } else { $null }
+                    $pp = if ($a -is [Collections.IDictionary] -and $a.Contains('patch') -and $a['patch']) { [string]$a['patch'] } else { '' }
+                    if ($pp) { $lf = Split-Path -Leaf $pp; $leafToId[$lf] = [string]$t.id; $leafToPath[$lf] = $pp }
+                }
+                $script:LeafToId = $leafToId; $script:LeafToPath = $leafToPath; $script:LeafMapDoc = $doc; $script:LeafMapCount = $cnt
             }
         }
         # A no-code row's artifacts.patch can name a non-patch file outside .streams\patches (its verdict tests note).
@@ -1132,6 +1154,8 @@ function Get-RunnerUnits($P) {
         # IN-20261021114057-5e66). ownerWait carries the since time and the prompt, tab the runner's tab name.
         $u = @{ role = $r; running = ($status -eq "running $sess"); tab = [string]$s['tab'] }
         if ($status -match '^waiting on owner since (\S+?):?\s+(.*)$') { $u.ownerWait = $Matches[1]; $u.ownerWhat = $Matches[2] }
+        # staleCode: the runner saw its published scripts change after it started (Start-StreamRunner.ps1 STALE-CODE).
+        if ($s['staleCode']) { $u.staleCode = [string]$s['staleCode']; $u.runner = $(if ($s['runner']) { [string]$s['runner'] } else { $f.BaseName }); $u.pid = [string]$s['pid'] }
         $units[$sess] = $u
     }
     $units
@@ -2075,13 +2099,36 @@ function Invoke-Git([string] $Dir, [string[]] $GitArgs) {
     $out
 }
 
+# The ticket text a build packet copies as READ-FIRST, as lines; nothing when the file is missing or names no READ FIRST.
+# A matching heading takes its whole section, to the next heading of the same or a higher level: an "## Order (read
+# first)" heading has a blank line before its text, so a paragraph rule copied the heading alone (kit item
+# IN-20261128002407-7d17). Any other matching line takes its paragraph. At most 60 lines, trailing blank lines dropped.
+function Get-TicketReadFirst([string] $Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
+    $out = [Collections.Generic.List[string]]::new()
+    $level = 0
+    foreach ($tl in @(Get-Content -LiteralPath $Path -TotalCount 400)) {
+        if ($out.Count) {
+            if ($level) { if ($tl -match '^(#{1,6})\s' -and $Matches[1].Length -le $level) { break } }
+            elseif (-not $tl.Trim()) { break }
+            if ($out.Count -ge 60) { $out.Add('(cut at 60 lines: read the rest in the ticket)'); break }
+            $out.Add($tl)
+        } elseif ($tl -match 'READ[ -]FIRST') {
+            $out.Add($tl)
+            if ($tl -match '^(#{1,6})\s') { $level = $Matches[1].Length }
+        }
+    }
+    while ($out.Count -and -not $out[$out.Count - 1].Trim()) { $out.RemoveAt($out.Count - 1) }
+    $out.ToArray()
+}
+
 # A git process ended mid-write (a runner unit killed at its wall-clock limit while it committed) leaves an empty
 # index.lock, and every later add or commit in that tree fails until someone deletes it (kit item
 # IN-20261106091627-076d: the third such stall). The lock is removed only when it is empty, older than $MinAgeSeconds
-# (STREAM_STALE_INDEX_LOCK_SECONDS, default 600) and no git process that started before it was written still runs: a
+# (STREAM_STALE_INDEX_LOCK_SECONDS, default 180) and no git process that started before it was written still runs: a
 # git started later cannot own it. Logs the removal to decisions.md and returns the removed path; otherwise $null.
 function Clear-StaleGitIndexLock($P, [string] $Session, [string] $Dir, [int] $MinAgeSeconds = -1) {
-    if ($MinAgeSeconds -lt 0) { $MinAgeSeconds = if ($env:STREAM_STALE_INDEX_LOCK_SECONDS) { [int]$env:STREAM_STALE_INDEX_LOCK_SECONDS } else { 600 } }
+    if ($MinAgeSeconds -lt 0) { $MinAgeSeconds = if ($env:STREAM_STALE_INDEX_LOCK_SECONDS) { [int]$env:STREAM_STALE_INDEX_LOCK_SECONDS } else { 180 } }
     $gitDir = @(& git -C $Dir rev-parse --absolute-git-dir 2>$null) | Select-Object -First 1
     if ($LASTEXITCODE -ne 0 -or -not $gitDir) { return $null }
     $lock = Join-Path $gitDir 'index.lock'
@@ -2097,6 +2144,30 @@ function Clear-StaleGitIndexLock($P, [string] $Session, [string] $Dir, [int] $Mi
     try { Remove-Item -LiteralPath $lock -Force -ErrorAction Stop } catch { return $null }
     Add-Decision $P $Session "removed stale $lock (0 bytes, $([int]$age) s old, no git process older than it)"
     $lock
+}
+
+# Runs $Action (the add and commit of one landing) once more when it fails on index.lock: an empty lock written just
+# before the commit is too young for Clear-StaleGitIndexLock, so the commit failed and stopped the drain (kit item
+# IN-20261127223637-cce3). It waits up to STREAM_INDEX_LOCK_RETRY_WAIT_SECONDS (240) for the lock to go or turn stale,
+# printing 'STALE-INDEX-LOCK removed <path>' when it clears one, then retries once; any other failure, or a lock still
+# held at the deadline, rethrows the first error. $Action runs in the caller's variables.
+function Invoke-GitLockRetry($P, [string] $Session, [string] $Dir, [scriptblock] $Action) {
+    try { & $Action; return } catch {
+        if ($_.Exception.Message -notmatch 'index\.lock') { throw }
+        $glFirst = $_
+    }
+    $glWait = if ($env:STREAM_INDEX_LOCK_RETRY_WAIT_SECONDS) { [int]$env:STREAM_INDEX_LOCK_RETRY_WAIT_SECONDS } else { 240 }
+    $glDeadline = [datetime]::Now.AddSeconds($glWait)
+    $glGitDir = @(& git -C $Dir rev-parse --absolute-git-dir 2>$null) | Select-Object -First 1
+    while ($true) {
+        $glCleared = Clear-StaleGitIndexLock $P $Session $Dir
+        if ($glCleared) { "STALE-INDEX-LOCK removed $glCleared"; break }
+        if ($glGitDir -and -not (Test-Path -LiteralPath (Join-Path $glGitDir 'index.lock'))) { break }
+        if ([datetime]::Now -ge $glDeadline) { throw $glFirst }
+        Start-Sleep -Seconds 2
+    }
+    Add-Decision $P $Session "retrying a git step in $Dir after it failed on index.lock: $($glFirst.Exception.Message -replace '\s*\r?\n\s*', ' ')"
+    & $Action
 }
 
 # OWNER WAKE FILES (kit item IN-20261020102535-b7f2), beside the STOP files: .streams\runners\WAKE (every runner),
@@ -2180,4 +2251,40 @@ function Disable-StreamBackupPrivilege {
         })
         @(foreach ($n in $on) { if (Set-StreamTokenPrivilege $n $false) { $n } })
     } catch { @() }
+}
+
+# SHA-256 over Start-StreamRunner.ps1 and every lib\*.ps1 beside it, in name order. A runner loads them once per process,
+# so a publish never reaches a running runner; the runner compares this hash between units to see that its code is stale.
+# A missing or unreadable file hashes as its name alone, so the result is never null.
+function Get-RunnerCodeHash([string] $ScriptsDir) {
+    $files = @((Join-Path $ScriptsDir 'Start-StreamRunner.ps1')) + @([IO.Directory]::EnumerateFiles((Join-Path $ScriptsDir 'lib'), '*.ps1') | Sort-Object { [IO.Path]::GetFileName($_) })
+    $sb = [Text.StringBuilder]::new()
+    foreach ($f in $files) {
+        $h = try { (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash } catch { 'MISSING' }
+        [void]$sb.Append([IO.Path]::GetFileName($f)).Append('=').Append($h).Append(';')
+    }
+    $bytes = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($sb.ToString()))
+    [Convert]::ToHexString($bytes)
+}
+
+# The pwsh argument list that starts Start-StreamRunner.ps1 again with the same bound parameters: a switch that is set
+# becomes -Name, a false switch is left out, any other value becomes -Name <value>. Parameters keep their name order,
+# so the list is stable for one set of arguments.
+function Get-RunnerReexecArgs([string] $ScriptPath, [Collections.IDictionary] $Bound) {
+    $out = [Collections.Generic.List[string]]::new()
+    foreach ($a in '-NoProfile', '-File', $ScriptPath) { $out.Add($a) }
+    foreach ($k in @($Bound.Keys | Sort-Object)) {
+        $v = $Bound[$k]
+        if ($v -is [System.Management.Automation.SwitchParameter] -or $v -is [bool]) { if ([bool]$v) { $out.Add("-$k") } }
+        else { $out.Add("-$k"); $out.Add([string]$v) }
+    }
+    , $out.ToArray()
+}
+
+# STREAM_RUNNER_REEXEC_IDS holds '<runner id>|<stable session>' for a runner re-started over stale code, so the new
+# process keeps the old runner's state file and session (the integrator lock carries over). Null when unset or malformed.
+function Get-RunnerReexecIds {
+    $v = [string][Environment]::GetEnvironmentVariable('STREAM_RUNNER_REEXEC_IDS')
+    if ($v -notmatch '^(runner-[A-Za-z]+-\d{12}-[0-9a-f]{4})\|([a-z]+-\d{12}-[0-9a-f]{4})$') { return $null }
+    @{ runner = $Matches[1]; session = $Matches[2] }
 }

@@ -2017,7 +2017,8 @@ function dpv2 {
         }
         # -LocalStack: the bundle script rebuilds and restarts the local stack on the version it just wrote,
         # before any bundle image, so the laptop runs what the bundle ships.
-        $bundleArgs = @('-LocalStack')
+        # -RepoRoot: deploy-locations.json names one machine's sourceRepo; this machine's tree is SpeedyRepo.
+        $bundleArgs = @('-LocalStack', '-RepoRoot', $repo)
         if ($Bump) { $bundleArgs += '-Bump' }
         if ($BumpMinor) { $bundleArgs += '-BumpMinor' }
         if ($BumpMajor) { $bundleArgs += '-BumpMajor' }

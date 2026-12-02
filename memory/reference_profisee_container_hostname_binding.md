@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: reference
   originSessionId: 7986e46e-eb36-4bdb-a0ee-12f91e19b099
-  modified: 2026-11-25T02:48:37.493Z
+  modified: 2026-11-28T01:51:04.849Z
 ---
 
 Found 2026-11-24 on app VM 9302 (CorpProxMox01, `profiseeplatform:2026r3.0-win25`, process isolation):
@@ -30,6 +30,14 @@ Found 2026-11-24 on app VM 9302 (CorpProxMox01, `profiseeplatform:2026r3.0-win25
   its folder) with all 41 switches incl. `firstUserClientID` = `UserCredentials:ProfAdminClientId` (Gene 22:30).
   Container then needs NO configuration env vars (no secrets in `docker inspect`). Scripts + README:
   `docs\isolation\profisee-phase\scripts`. Result 23:00: `/rest/health` 200, all 20 checks.
+- **CORRECTION 2026-11-27 (3 of 3 runs on size B VM 9312):** that 22:30 run CREATED the DB (log `IsEdit = False`), which is
+  what wrote the keys. Configure against an EXISTING DB (`IsEdit = True`) exits 0 but writes `ClientId` (11 services),
+  `ClusterId` (zero GUID, 14 files; queue tables are named with it) and `Server2ServerApiKey` (Matching, BulkScoring) blank,
+  even WITH `firstUserClientID`. Each service `ClientId` = encrypted `meta.tUser.ClientId` of a system user. Never reconfigure
+  a container against an existing DB; repair = `profisee-phase/scripts/restore_blanked_keys.py` (copies keys from a good
+  container on the same DB contents). Also: restored DB on another SQL server orphans the service login
+  `Profisee_<db>_<hostname>`: create it there with the source SID (`CREATE LOGIN ... PASSWORD = <hash> HASHED, SID = ...`).
+  A container started while its external URL points at another instance keeps failing (Workflow) until a container restart.
 - File repository needs a real account: local container user (`ProfiseeRepo`, password in secrets
   `CorpProxMox01Profisee:FileRepoPassword`) with Modify on the folder, Interactive. IIS_IUSRS rights alone are not enough.
   Change repository settings only on a FRESH container (LoadConfig re-reads them from Monolith settings on reconfigure).

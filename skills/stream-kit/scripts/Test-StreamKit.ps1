@@ -217,7 +217,14 @@ try {
     & "$S\Invoke-Grader.ps1" -Repo $repo -Task G1.T1 -Root $wt1 -Label wt | Out-Null
     Case 'grader passes in worktree' ($LASTEXITCODE -eq 0)
     Case 'main tree untouched by build' ((Get-Content (Join-Path $repo 'a.txt') -Raw) -notmatch 'DONE')
+    $ledPath = Join-Path $repo '.streams\owner\worktrees.md'
+    $ledBefore = [IO.File]::ReadAllBytes($ledPath)
     & "$S\Update-Task.ps1" -Repo $repo -Task G1.T1 -Role build -Session build-1 -To built -Release -Artifacts @{ patch = '.streams\patches\G1.T1.patch'; verdict = 'PASS' } | Out-Null
+    # the hand-off writes the builder's ledger line itself, appended whole, so no builder edits the ledger by hand
+    $ledAfter = [IO.File]::ReadAllBytes($ledPath)
+    $ledPrefix = $ledAfter.Length -gt $ledBefore.Length -and [Linq.Enumerable]::SequenceEqual([byte[]] $ledBefore, [byte[]] ($ledAfter[0..($ledBefore.Length - 1)]))
+    $ledLast = @(Get-Content $ledPath)[-1]
+    Case 'built hand-off appends the ledger built line, earlier bytes kept' ($ledPrefix -and $ledLast -match ('^- G1\.T1 \| ' + [regex]::Escape($wt1) + ' \| \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \| built$')) "prefix=$ledPrefix last=$ledLast"
 
     # T2 now claimable and its worktree includes T1's built-not-integrated patch
     $b4 = & "$S\Claim-Task.ps1" -Repo $repo -Role build -Session build-4 | ConvertFrom-Json
@@ -1099,6 +1106,21 @@ try {
     # Review M9: an open item about a frozen row (filed with -Force, or before the focus rule) launches no paid unit.
     $gate2 = @(& "$S\Start-StreamRunner.ps1" -Repo $cr -Role build -DryRun)
     Case 'the build gate ignores an open inbox item about a frozen-group row' (($gate2 -join "`n") -match '(?m)^IDLE nothing to take for build') ($gate2 -join '|')
+    # An item about a focus row another builder holds live has no taker: a new unit cannot work the row, so the gate
+    # waits until that claim ends.
+    $hdoc3 = J $cr; foreach ($t in $hdoc3.tasks) { if ($t.id -eq 'C1.S1') { $t.state = 'ticketed' } }
+    $hdoc3 | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $cr '.streams\tasks.json') -Encoding utf8
+    [void](& "$S\Claim-Task.ps1" -Repo $cr -Role build -Session other-builder -Task C1.S1)
+    $sndH = @(& "$S\Send-InboxItem.ps1" -Repo $cr -To stream-build -From owner -Kind request -Ask 'about the held row' -Task C1.S1)
+    $gateH = @(& "$S\Start-StreamRunner.ps1" -Repo $cr -Role build -DryRun)
+    Case 'the build gate ignores an inbox item about a row another session claims live' ((T $cr 'C1.S1').claim.session -eq 'other-builder' -and ($sndH -join ' ') -match '^SENT' -and ($gateH -join "`n") -match '(?m)^IDLE nothing to take for build') "claim=$((T $cr 'C1.S1').claim.session) send=$($sndH -join ' ') gate=$($gateH -join '|')"
+    $hdoc4 = J $cr; foreach ($t in $hdoc4.tasks) { if ($t.id -eq 'C1.S1') { $t.claim.beat = (Get-Date).ToUniversalTime().AddHours(-12).ToString('o') } }
+    $hdoc4 | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $cr '.streams\tasks.json') -Encoding utf8
+    $gateH2 = @(& "$S\Start-StreamRunner.ps1" -Repo $cr -Role build -DryRun)
+    Case 'once that claim is stale the item gates a build launch' (($gateH2 -join "`n") -match '(?m)^GATE inbox 1 actionable') ($gateH2 -join '|')
+    $hid = if (($sndH -join ' ') -match '(IN-\S+)') { $Matches[1] } else { '' }
+    if ($hid) { [void](& "$S\Set-InboxItem.ps1" -Repo $cr -Skill stream-build -Id $hid -Status taken -By held-probe); [void](& "$S\Set-InboxItem.ps1" -Repo $cr -Skill stream-build -Id $hid -Status done -By held-probe) }
+    $kdoc | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $cr '.streams\tasks.json') -Encoding utf8
     $ldoc = J $cr; foreach ($t in $ldoc.tasks) { if ($t.id -eq 'C2.L1') { $t.state = 'built'; $t.artifacts.patch = '.streams\patches\C2.L1.patch'; $t.artifacts.check = '.streams\checks\C2.L1.ps1' } }
     $ldoc | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $cr '.streams\tasks.json') -Encoding utf8
     & "$S\Enter-Integrator.ps1" -Repo $cr -Session integ-focus | Out-Null
@@ -1752,6 +1774,15 @@ sys.exit(0 if ok else 1)
     $dP = Get-StreamPaths $dr
     $dfc = Get-FocusClosure (J $dr) $dP
     Case 'deps: focus closure pulls an unlisted earlier-group dependency in, and nothing else of its group' ($dfc.set.Contains('D1.B') -and $dfc.set.Contains('D2.X') -and -not $dfc.set.Contains('D1.C') -and -not $dfc.set.Contains('D1.E') -and $dfc.pulled['D1.B'] -in @('D2.X', 'D2.Y')) "set=$($dfc.set -join ',') pulled=$(@($dfc.pulled.Keys) -join ',')"
+    # A READ-FIRST heading is copied with its whole section, a READ FIRST line with its paragraph only.
+    $rfT = Join-Path $Scratch 'readfirst-heading.md'
+    Set-Content -LiteralPath $rfT -Value @('# T', '', '## Order (read first)', '', 'Para one.', '', '- bullet one', '  continued', '', '### Sub', 'sub text', '', '## What', 'Body text.')
+    $rfH = @(Get-TicketReadFirst $rfT)
+    Case 'READ-FIRST: a heading is copied with its section up to the next same-level heading' ($rfH.Count -eq 9 -and $rfH[0] -eq '## Order (read first)' -and ($rfH -contains 'Para one.') -and ($rfH -contains '  continued') -and ($rfH -contains 'sub text') -and -not ($rfH -contains 'Body text.') -and $rfH[-1] -eq 'sub text') "lines=$($rfH.Count): $($rfH -join ' / ')"
+    Set-Content -LiteralPath $rfT -Value @('# T', '', '**BUILDER, READ FIRST: change', 'the check.**', '', 'Body text.')
+    $rfP = @(Get-TicketReadFirst $rfT)
+    Case 'READ-FIRST: a plain READ FIRST line is copied with its paragraph only' ($rfP.Count -eq 2 -and $rfP[1] -eq 'the check.**') "lines=$($rfP.Count): $($rfP -join ' / ')"
+    Case 'READ-FIRST: a missing ticket gives nothing' (@(Get-TicketReadFirst (Join-Path $Scratch 'no-such-ticket.md')).Count -eq 0)
     $dcl = & "$S\Claim-Task.ps1" -Repo $dr -Role build -Session build-dfocus | ConvertFrom-Json
     Case 'deps: with focus D2 a builder is offered the pulled D1 dependency' ($dcl.id -eq 'D1.B') "$($dcl.id)"
     & "$S\Update-Task.ps1" -Repo $dr -Task D1.B -Role build -Session build-dfocus -To ticketed -Release -Note 'test: release' | Out-Null
@@ -2184,7 +2215,7 @@ sys.exit(0 if ok else 1)
     $amI1 = @($amI1 | Where-Object { $_ -notlike 'STALE-INDEX-LOCK*' })
     $amC1 = @(git -C $amR show --name-only --format='%s' HEAD) | Where-Object { $_ }
     Case 'ALREADY-ON-MAIN: a patch held uncommitted on main is graded in place and committed, not REBASEd' ($amI1[0] -eq 'ALREADY-APPLIED A1.P' -and $amI1[1] -eq 'INTEGRATED A1.P' -and $amI1[2] -like 'COMMITTED A1.P *' -and (T $amR 'A1.P').state -eq 'integrated' -and $amC1[0] -like 'A1.P:*' -and ((@($amC1 | Select-Object -Skip 1) | Sort-Object) -join ',') -eq 'p.txt,pn.txt' -and (Get-Content -Raw (Join-Path $amR 'p.txt')).Trim() -eq 'p DONE-P') (($amI1 -join ' | ') + ' :: ' + ($amC1 -join ','))
-    Case 'STALE-INDEX-LOCK: an empty index.lock older than 10 min with no older git running is removed and the commit lands' ($amStale.Count -eq 1 -and -not (Test-Path $amLock) -and $amI1[2] -like 'COMMITTED A1.P *' -and (Select-String -Path (Join-Path $amR '.streams\decisions.md') -Pattern 'removed stale .*index\.lock' -Quiet)) (($amStale -join ' | ') + ' :: ' + ($amI1 -join ' | '))
+    Case 'STALE-INDEX-LOCK: an empty index.lock older than 3 min with no older git running is removed and the commit lands' ($amStale.Count -eq 1 -and -not (Test-Path $amLock) -and $amI1[2] -like 'COMMITTED A1.P *' -and (Select-String -Path (Join-Path $amR '.streams\decisions.md') -Pattern 'removed stale .*index\.lock' -Quiet)) (($amStale -join ' | ') + ' :: ' + ($amI1 -join ' | '))
     # a fresh empty lock, or an old one with content, may belong to a live git: never removed
     $silCall = ". '$S\lib\Streams.ps1'; `$P = Get-StreamPaths '$amR'; Clear-StaleGitIndexLock `$P kit-test '$amR'"
     New-Item -ItemType File -Path $amLock -Force | Out-Null
@@ -2201,7 +2232,9 @@ sys.exit(0 if ok else 1)
     Set-Content (Join-Path $amR 'p.txt') 'p DONE-P uncommitted'
     ConvertTo-Json -InputObject @([pscustomobject]@{ id = 'A1.P'; patch = (Join-Path $amR '.streams\patches\A1.P.patch'); at = '2026-11-19T00:00:00Z'; why = 'index.lock' }) | Set-Content $ucFile
     Set-Content $amLock 'x'
+    $env:STREAM_INDEX_LOCK_RETRY_WAIT_SECONDS = '0'
     $ucI1 = @(& "$S\Integrate-Patch.ps1" -Repo $amR -Session integ-am -Task A1.Q)
+    Remove-Item Env:STREAM_INDEX_LOCK_RETRY_WAIT_SECONDS
     $ucKept = Test-Path $ucFile; Remove-Item $amLock -Force
     $ucFlag = try { (@(& "$S\Get-StreamStatus.ps1" -Repo $amR -Json) -join "`n") -match 'UNCOMMITTED A1\.P' } catch { "status threw: $_" }
     $ucI2 = @(& "$S\Integrate-Patch.ps1" -Repo $amR -Session integ-am -Task A1.Q)
@@ -2211,6 +2244,17 @@ sys.exit(0 if ok else 1)
     ConvertTo-Json -InputObject @([pscustomobject]@{ id = 'A1.P'; patch = (Join-Path $amR '.streams\patches\A1.P.patch'); at = '2026-11-19T00:00:00Z'; why = 'x' }) | Set-Content $ucFile
     $ucI3 = @(& "$S\Integrate-Patch.ps1" -Repo $amR -Session integ-am -Task A1.Q)
     Case 'UNCOMMITTED: a marker whose paths hold no change is cleared with no commit' (@($ucI3 | Where-Object { $_ -like 'UNCOMMITTED-CLEARED A1.P*' }).Count -eq 1 -and -not (Test-Path $ucFile) -and (git -C $amR log -1 --format=%s) -eq $ucSubj) ($ucI3 -join ' | ')
+    # an empty index.lock written just before the commit is too young to clear, so the commit fails on it; the retry
+    # waits for it to turn stale, removes it and commits (kit item IN-20261127223637-cce3)
+    Set-Content (Join-Path $amR 'p.txt') 'p DONE-P lock retry'
+    ConvertTo-Json -InputObject @([pscustomobject]@{ id = 'A1.P'; patch = (Join-Path $amR '.streams\patches\A1.P.patch'); at = '2026-11-27T00:00:00Z'; why = 'index.lock' }) | Set-Content $ucFile
+    New-Item -ItemType File -Path $amLock -Force | Out-Null
+    $env:STREAM_STALE_INDEX_LOCK_SECONDS = '3'; $env:STREAM_INDEX_LOCK_RETRY_WAIT_SECONDS = '60'
+    $lrI = @(& "$S\Integrate-Patch.ps1" -Repo $amR -Session integ-am -Task A1.Q)
+    Remove-Item Env:STREAM_STALE_INDEX_LOCK_SECONDS, Env:STREAM_INDEX_LOCK_RETRY_WAIT_SECONDS
+    $lrSubj = (git -C $amR log -1 --format=%s); $lrLock = Test-Path $amLock; if ($lrLock) { Remove-Item $amLock -Force }
+    Case 'STALE-INDEX-LOCK: a commit that fails on a young empty index.lock waits, removes it once stale and commits' (@($lrI | Where-Object { $_ -like 'STALE-INDEX-LOCK removed *' }).Count -eq 1 -and @($lrI | Where-Object { $_ -like 'COMMIT-RETRIED A1.P *' }).Count -eq 1 -and -not $lrLock -and $lrSubj -like 'A1.P:*' -and -not (Test-Path $ucFile) -and (Select-String -Path (Join-Path $amR '.streams\decisions.md') -Pattern 'retrying a git step .* failed on index\.lock' -Quiet)) (($lrI -join ' | ') + " :: $lrSubj lock=$lrLock")
+    $ucSubj = $lrSubj
     # a marker whose every patch path is under .streams has no pathspec left: git status/add/commit with no path would
     # take the whole dirty tree, so it is cleared with no commit and other dirty work stays uncommitted (kit item IN-20261127180741-a2d1)
     $ucOnly = Join-Path $amR '.streams\patches\A1.S.patch'
@@ -2462,6 +2506,13 @@ try { Get-Task $doc 'G1.T5' | Out-Null; 'DUP found' } catch { 'DUP throws' }
     $ssLarge = Measure-StatusCpu 600
     $ssRatio = if ($ssSmall.cpu -gt 0) { $ssLarge.cpu / $ssSmall.cpu } else { 99 }
     Case 'Get-StreamStatus CPU grows less than 8x from a 150-row to a 600-row board (no per-row scan of the board)' ($ssSmall.ok -and $ssLarge.ok -and $ssRatio -lt 8) ("150 rows {0:N1} s, 600 rows {1:N1} s, ratio {2:N1}" -f $ssSmall.cpu, $ssLarge.cpu, $ssRatio)
+    # A runner loads its script and lib once per process, so it must see a publish by hash (kit item IN-20261129031230-25f8).
+    $rch = Join-Path $Scratch 'runner-code-hash'
+    New-Item -ItemType Directory -Path (Join-Path $rch 'lib') -Force | Out-Null
+    Copy-Item (Join-Path $S 'Start-StreamRunner.ps1') $rch; Copy-Item (Join-Path $S 'lib\*.ps1') (Join-Path $rch 'lib')
+    $rchOut = @(pwsh -NoProfile -Command ". '$(Join-Path $S 'lib\Streams.ps1')'; `$a = Get-RunnerCodeHash '$rch'; `$b = Get-RunnerCodeHash '$rch'; Add-Content '$(Join-Path $rch 'lib\Inbox.ps1')' '# edit'; `$c = Get-RunnerCodeHash '$rch'; Add-Content '$(Join-Path $rch 'Start-StreamRunner.ps1')' '# edit'; `$d = Get-RunnerCodeHash '$rch'; ""SAME `$(`$a -eq `$b) LIB `$(`$a -ne `$c) RUNNER `$(`$c -ne `$d) LEN `$(`$a.Length)""" 2>&1)
+    $rchTxt = $rchOut -join ' | '
+    Case 'Get-RunnerCodeHash is stable for unchanged files and changes when a lib file or the runner script changes' ($rchTxt -match 'SAME True LIB True RUNNER True LEN 64') $rchTxt
 } catch {
     "FAIL harness: $_ at $($_.InvocationInfo.PositionMessage)`n$($_.ScriptStackTrace)"; $fails++
 } finally {
