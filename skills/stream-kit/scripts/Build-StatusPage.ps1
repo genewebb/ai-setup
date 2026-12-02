@@ -244,20 +244,43 @@ foreach ($fid in $focusIdsTop) {
 #   3. "Goals completed" (the closed groups) LAST.
 # $sepAt maps a row index to the separator rows drawn before that row.
 $sepAt = @{}
-function AddSep([int] $at, [string] $cls, [string] $text) {
+function AddSep([int] $at, [string] $cls, [string] $text, [string] $tiles = '') {
   if (-not $sepAt.ContainsKey($at)) { $sepAt[$at] = @() }
-  $sepAt[$at] += @{ cls = $cls; text = $text }
+  $sepAt[$at] += @{ cls = $cls; text = $text; tiles = $tiles }
+}
+# SECTION TILES (owner 2026-12-02 09:06 EST): each section below the line (the current release's paused groups, then
+# each later release v2, v3, ...) carries its own strip of the top tiles, counting the rows of that section's groups
+# and no other, so the top strip stays the priority list alone.
+function SectionTiles([string[]] $gids) {
+  $ts = @($model.tasks | Where-Object { $gids -contains [string]$_.group })
+  $h = '<div class="tiles sect-tiles"><div class="tile"><b>' + $ts.Count + '</b><span>tasks &middot; this section</span></div>'
+  foreach ($s in $states) {
+    $lbl = if ($s -eq 'planned') { 'ready to author' } else { $s }
+    $h += '<div class="tile"><b>' + @($ts | Where-Object { $_.bucket -eq $s }).Count + '</b><span>' + $lbl + '</span></div>'
+    if ($s -eq 'planned') {
+      $nt = @($board.tasks | Where-Object { $gids -contains [string]$_.group -and ($_.state -eq 'planned' -or ($_.state -eq 'blocked' -and -not $_.artifacts.ticket)) }).Count
+      $h += '<div class="tile"><b>' + $nt + '</b><span>left to author</span></div>'
+      $l = $model.leftToPlan
+      if ($l -and $l.known) {
+        $lp = 0; foreach ($g in $gids) { if ($l.byGroup -and $l.byGroup.PSObject.Properties[$g]) { $lp += [int]$l.byGroup.$g.count } }
+        $h += '<div class="tile"><b>' + $lp + '</b><span>left to plan</span></div>'
+      }
+      else { $h += '<div class="tile"><b>?</b><span>left to plan</span></div>' }
+    }
+  }
+  $h + '</div>'
 }
 function TierOf($g) { if ([string]$g.name -match '^v(\d+)\s*:') { [int]$Matches[1] } else { 0 } }
 $openOut = @($model.groups | Where-Object { $_.state -ne 'closed' -and $focusIdsTop -notcontains [string]$_.id })
 $catBelow = @($openOut | Where-Object { (TierOf $_) -eq 0 })
 if ($catBelow.Count) {
-  AddSep $catRows.Count 'prio-line' ('Below the line &mdash; current release, not on the priority list, not being worked: ' + (E ((@($catBelow | ForEach-Object { [string]$_.id })) -join ', ')))
+  # Heading text (owner 2026-12-02 09:10 EST): the section name only, with no group list and no explanation.
+  AddSep $catRows.Count 'prio-line' 'Below the line' (SectionTiles @($catBelow | ForEach-Object { [string]$_.id }))
   foreach ($cg in $catBelow) { $catRows += @{ g = $cg; below = $true; label = (E $cg.name) + ' <span class="muted">(paused)</span>' } }
 }
 foreach ($tier in @($openOut | ForEach-Object { TierOf $_ } | Where-Object { $_ -gt 0 } | Sort-Object -Unique)) {
   $tg = @($openOut | Where-Object { (TierOf $_) -eq $tier })
-  AddSep $catRows.Count 'prio-ver' ("v$tier &mdash; later release, not being worked: " + (E ((@($tg | ForEach-Object { [string]$_.id })) -join ', ')))
+  AddSep $catRows.Count 'prio-ver' "v$tier" (SectionTiles @($tg | ForEach-Object { [string]$_.id }))
   foreach ($cg in $tg) { $catRows += @{ g = $cg; below = $true; label = (E $cg.name) } }
 }
 $closedGroups = @($model.groups | Where-Object { $_.state -eq 'closed' })
@@ -302,12 +325,12 @@ W '<style>.ip{display:flex;align-items:center;gap:4px;font-size:11px;line-height
 # sums are known only once the rows are drawn, so the line is inserted at this offset afterwards. Its labels are the
 # table's column names.
 $catTotLineAt = $sb.Length
-W '<style>table.cats tr.prio-line td{border-top:5px solid var(--accent);border-bottom:1px solid var(--accent);padding:8px 10px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em;font-size:12px}table.cats tr.below td{opacity:.72}table.cats tr.prio-ver td{border-top:3px dashed var(--muted);border-bottom:1px solid var(--muted);padding:8px 10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;font-size:12px}table.cats tr.prio-done td{border-top:5px solid var(--ticketed);border-bottom:1px solid var(--ticketed);padding:8px 10px;font-weight:700;color:var(--ticketed);text-transform:uppercase;letter-spacing:.04em;font-size:12px}</style>'
+W '<style>table.cats tr.prio-line td{border-top:5px solid var(--accent);border-bottom:1px solid var(--accent);padding:8px 10px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em;font-size:12px}table.cats tr.below td{opacity:.72}table.cats tr.prio-ver td{border-top:3px dashed var(--muted);border-bottom:1px solid var(--muted);padding:8px 10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;font-size:12px}table.cats tr.prio-done td{border-top:5px solid var(--ticketed);border-bottom:1px solid var(--ticketed);padding:8px 10px;font-weight:700;color:var(--ticketed);text-transform:uppercase;letter-spacing:.04em;font-size:12px}.sect-tiles{margin-top:8px;color:var(--ink);font-weight:400;letter-spacing:normal}.sect-tiles .tile span{text-transform:uppercase}</style>'
 W ('<div class="scroll"><table class="cats"><thead><tr><th>Category</th><th>Done</th><th>To go</th><th>&mdash; waiting</th><th>&mdash; free</th>' + (($pipeBuckets | ForEach-Object { '<th>' + $pipeLabels[$_] + '</th>' }) -join '') + '<th>Total</th><th id="left-to-plan">Left to plan</th><th title="yellow: author work in progress; green: builder work in progress">In progress</th><th>Progress</th><th>Work left</th><th>Rate</th><th>Predicted finish</th></tr></thead><tbody>')
 $rowIx = 0
 foreach ($r in $catRows) {
   if ($sepAt.ContainsKey($rowIx)) {
-    foreach ($sep in $sepAt[$rowIx]) { W ('<tr class="' + $sep.cls + '"><td colspan="' + (12 + $pipeBuckets.Count) + '">' + $sep.text + '</td></tr>') }
+    foreach ($sep in $sepAt[$rowIx]) { W ('<tr class="' + $sep.cls + '"><td colspan="' + (12 + $pipeBuckets.Count) + '">' + $sep.text + $sep.tiles + '</td></tr>') }
   }
   $rowIx++
   $cg = $r.g

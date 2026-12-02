@@ -1632,6 +1632,18 @@ sys.exit(0 if ok else 1)
         for ($i = 0; $i -lt 9; $i++) { $ptSum[$i] += $fv[$i] }
     }
     Case 'the categories totals line sits under the title, labelled like the columns, and sums the priority-list rows' ($ptl.Success -and (@($ptv.Keys) -join ',') -eq 'Done,To go,Waiting,Free,Authoring,Ticketed,Building,Built,Blocked,Left to plan' -and (@($ptv.Values)[0..8] -join ',') -eq ($ptSum -join ',')) "line: $(@($ptv.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ') rows: $($ptSum -join ',')"
+    # Section tiles (owner 2026-12-02 09:06 EST): every section below the line carries its own tile strip, counting the
+    # rows of that section's groups and no other.
+    $sT1 = CTask 'P2.T1' 'P2' 'planned' 5 @() ''; $sT2 = CTask 'P2.T2' 'P2' 'built' 5 @() ''
+    $sT3 = CTask 'P3.T1' 'P3' 'ticketed' 5 @() ''
+    $sDoc = @{ requirements = $pDoc.requirements; groups = @($pDoc.groups + @(@{ id = 'P2'; name = 'paused'; state = 'released'; origin = 'plan' }, @{ id = 'P3'; name = 'v2: later'; state = 'released'; origin = 'plan' })); tasks = @($pDoc.tasks + @($sT1, $sT2, $sT3)) }
+    $sDoc | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $pr '.streams\tasks.json') -Encoding utf8
+    [void](& "$S\Build-StatusPage.ps1" -Repo $pr -Session status-p -Out $ppg -MirrorFile (Join-Path $Scratch 'no-mirror.txt'))
+    $sph = Get-Content -Raw $ppg
+    $sTop = [regex]::Match($sph, '<b>(\d+)</b><span>tasks &middot; priority list').Groups[1].Value
+    $sBl = [regex]::Match($sph, '(?s)<tr class="prio-line"><td[^>]*>Below the line<div class="tiles sect-tiles"><div class="tile"><b>(\d+)</b>.*?<b>(\d+)</b><span>ready to author.*?<b>(\d+)</b><span>built<')
+    $sV2 = [regex]::Match($sph, '(?s)<tr class="prio-ver"><td[^>]*>v2<div class="tiles sect-tiles"><div class="tile"><b>(\d+)</b>.*?<b>(\d+)</b><span>ticketed<')
+    Case 'each section below the line carries tiles counting its own groups only' ($sTop -eq '3' -and $sBl.Success -and "$($sBl.Groups[1].Value),$($sBl.Groups[2].Value),$($sBl.Groups[3].Value)" -eq '2,1,1' -and $sV2.Success -and "$($sV2.Groups[1].Value),$($sV2.Groups[2].Value)" -eq '1,1') "top $sTop below $($sBl.Groups[1].Value),$($sBl.Groups[2].Value),$($sBl.Groups[3].Value) v2 $($sV2.Groups[1].Value),$($sV2.Groups[2].Value)"
     $pDoc.groups[0].state = 'closed'
     $pDoc | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $pr '.streams\tasks.json') -Encoding utf8
     $pj2 =(& "$S\Get-StreamStatus.ps1" -Repo $pr -Json | ConvertFrom-Json).leftToPlan
