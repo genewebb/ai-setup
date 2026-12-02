@@ -80,10 +80,12 @@ function Linkify([string]$s) {
 }
 # Left to plan (the model's leftToPlan block): the acceptance clauses of READY requirement files that no row names.
 # A count is shown only when the model says it is known; otherwise the reason is, so an untrusted match never reads as a number.
-function LeftToPlanTile($l) {
+# The tile counts the clauses of the given groups only (the priority list); the hover keeps the whole-corpus figure.
+function LeftToPlanTile($l, [string[]] $groupIds) {
   if ($null -eq $l) { return '<div class="tile"><b>?</b><span>left to plan &middot; unknown: no model</span></div>' }
   if (-not $l.known) { return '<a class="tile stall" href="#left-to-plan" title="' + (E ([string]$l.reason)) + '"><b>?</b><span>left to plan &middot; unknown &middot; hover for why</span></a>' }
-  return '<a class="tile" href="#left-to-plan" title="' + $l.total + ' of ' + $l.clauses + ' acceptance clauses in ' + $l.files + ' READY requirement files are named by no row"><b>' + $l.total + '</b><span>left to plan &middot; of ' + $l.clauses + ' clauses</span></a>'
+  $n = 0; foreach ($g in $groupIds) { if ($l.byGroup -and $l.byGroup.PSObject.Properties[$g]) { $n += [int]$l.byGroup.$g.count } }
+  return '<a class="tile" href="#left-to-plan" title="' + $n + ' in the priority list; ' + $l.total + ' of ' + $l.clauses + ' acceptance clauses in ' + $l.files + ' READY requirement files are named by no row"><b>' + $n + '</b><span>left to plan &middot; priority list</span></a>'
 }
 function LeftToPlanCell($l, [string] $key) {
   if ($null -eq $l) { return '<td class="num muted">?</td>' }
@@ -119,10 +121,14 @@ W '<script>(function(){var e=document.getElementById("next-update");if(e&&Date.n
 # it draws. `ticketing` is a bucket and not a state: it is a planned row a live author is writing the ticket for,
 # carved out of `planned` so the tiles, the bars and the totals all still add up to the task count.
 $states = @($model.stateBuckets)
+# TOP NUMBERS COUNT THE PRIORITY LIST ONLY (owner 2026-12-01 23:41 EST): the tiles and the Priority categories totals
+# line count the rows of the open focus groups (above the line); frozen, later-release and closed groups stay out.
+$focusIds = @($model.forecast.focusGroups | ForEach-Object { [string]$_ } | Where-Object { $_ })
+$focusTasks = @($model.tasks | Where-Object { $focusIds -contains [string]$_.group })
 $byState = @{}
-foreach ($s in $states) { $byState[$s] = @($model.tasks | Where-Object { $_.bucket -eq $s }).Count }
+foreach ($s in $states) { $byState[$s] = @($focusTasks | Where-Object { $_.bucket -eq $s }).Count }
 W '<section><div class="tiles">'
-W ('<div class="tile"><b>' + $model.tasks.Count + '</b><span>tasks</span></div>')
+W ('<div class="tile" title="rows of the priority list (focus.groups); ' + $model.tasks.Count + ' on the whole board"><b>' + $focusTasks.Count + '</b><span>tasks &middot; priority list</span></div>')
 foreach ($s in $states) {
   # The planned tile reads 'ready to author' (owner 2026-10-12): it names who takes the work next, beside 'ticketing'.
   $tileLabel = if ($s -eq 'planned') { 'ready to author' } else { $s }
@@ -131,17 +137,16 @@ foreach ($s in $states) {
   # (a planned row under a live author claim) and blocked rows parked before their ticket - across all groups, with the
   # part in the focus groups named, because only that part is built while the other groups are paused.
   if ($s -eq 'planned') {
-    $focusIds = @($model.forecast.focusGroups | ForEach-Object { [string]$_ } | Where-Object { $_ })
     # By STATE, not by artifacts.ticket: a planned row always needs a ticket written (G9 rows were released with the ticket
     # path already filled in, and a row sent back to planned keeps its old path), so only a blocked row is read by its path.
     $noTicket = @($board.tasks | Where-Object { $_.state -eq 'planned' -or ($_.state -eq 'blocked' -and -not $_.artifacts.ticket) })
     $noTicketFocus = @($noTicket | Where-Object { $focusIds -contains [string]$_.group }).Count
-    W ('<div class="tile" title="rows with no ticket yet: ready to author + ticketing + blocked before a ticket; ' + $noTicketFocus + ' of them in the focus groups"><b>' + $noTicket.Count + '</b><span>left to author &middot; ' + $noTicketFocus + ' in focus</span></div>')
+    W ('<div class="tile" title="priority-list rows with no ticket yet: ready to author + ticketing + blocked before a ticket; ' + $noTicket.Count + ' on the whole board"><b>' + $noTicketFocus + '</b><span>left to author</span></div>')
   }
   # LEFT TO PLAN sits right after PLANNED (kit items IN-20261009131901-10e4, IN-20261009132301-e0a4): planned counts rows
   # waiting for a ticket, this counts the acceptance clauses no row exists for yet. Get-StreamStatus computes it, so the
   # terminal tasks line and this tile read one number; when the matching cannot be trusted the tile says so, never a guess.
-  if ($s -eq 'planned') { W (LeftToPlanTile $model.leftToPlan) }
+  if ($s -eq 'planned') { W (LeftToPlanTile $model.leftToPlan $focusIds) }
 }
 # The pending owner questions belong at the TOP, not only in the Owner queue panel further down: they are the one
 # number on this page that nothing but the owner can move, and on 2026-09-29 there were 442 of them while the page
@@ -231,7 +236,7 @@ foreach ($fid in $focusIdsTop) {
   # Select-Object, not [0]: a focus id the board does not carry returns an EMPTY array here, and under Set-StrictMode
   # (which a caller can impose on this script) [0] on an empty array throws and no page is written at all.
   $cg = @($model.groups | Where-Object { $_.id -eq $fid -and $_.state -ne 'closed' }) | Select-Object -First 1
-  if ($cg) { $n++; $catRows += @{ g = $cg; below = $false; label = "$n. " + (E $cg.name) } }
+  if ($cg) { $n++; $catRows += @{ g = $cg; below = $false; focus = $true; label = "$n. " + (E $cg.name) } }
 }
 # RELEASE TIERS (owner ruling 2026-12-01 22:20 EST): under the focus list come, in this order,
 #   1. "Below the line": open groups of the CURRENT release (no version prefix) left out of the focus, so not worked now;
@@ -261,12 +266,14 @@ if ($closedGroups.Count) {
   foreach ($cg in $closedGroups) { $catRows += @{ g = $cg; below = $false; label = (E $cg.name) + ' <span class="muted">(completed)</span>' } }
 }
 $catDoneAll = 0; $catTogoAll = 0; $catWaitAll = 0; $catFreeAll = 0
+$topDone = 0; $topTogo = 0; $topWait = 0; $topFree = 0; $topLtp = 0
 # Where the to-go work sits in the pipeline, per category: authoring (a live author is writing the ticket), ticketed
 # (ready for a builder), building, built (waiting for the integrator) and blocked. The owner asked to see what each
 # category has in flight, not only how much is left; hover a number for the task ids.
 $pipeBuckets = @('ticketing', 'ticketed', 'building', 'built', 'blocked')
 $pipeLabels = @{ ticketing = 'authoring'; ticketed = 'ticketed'; building = 'building'; built = 'built'; blocked = 'blocked' }
 $pipeAll = @{}; foreach ($b in $pipeBuckets) { $pipeAll[$b] = 0 }
+$pipeTop = @{}; foreach ($b in $pipeBuckets) { $pipeTop[$b] = 0 }
 function PipeCell([object[]] $ts, [string] $cls) {
   $n = $ts.Count
   if ($n -eq 0) { return '<td class="num muted">0</td>' }
@@ -290,10 +297,10 @@ function IpBar([object[]] $ts, [string] $cls, [string] $who) {
 }
 W '<section><h2>Priority categories</h2>'
 W '<style>.ip{display:flex;align-items:center;gap:4px;font-size:11px;line-height:1}.ip+.ip{margin-top:3px}.ip-track{flex:1;min-width:44px;height:7px;border-radius:2px;background:var(--line);overflow:hidden}.ip-track i{display:block;height:100%}.ip-a{background:#e6b800}.ip-b{background:#2f9e44}.ip b{min-width:14px;text-align:right}table.cats td.fin{min-width:200px;max-width:280px}table.cats td.fin .pill{white-space:normal;line-height:1.35}table.cats td.fin .mono{overflow-wrap:anywhere;font-size:11px}</style>'
-# Totals line (owner ask 2026-10-16): the All categories sums in one line under the title, before the table, so the
-# board's whole position reads without scrolling to the table's last row. It counts EVERY category, the paused ones
-# below the line included, exactly as the All categories row does. The sums are known only once the rows are drawn, so
-# the line is inserted at this offset afterwards. Its labels are the table's column names.
+# Totals line (owner ask 2026-10-16): the sums in one line under the title, before the table. It counts the numbered
+# priority-list categories only (owner 2026-12-01 23:41 EST); the All categories row still sums every category. The
+# sums are known only once the rows are drawn, so the line is inserted at this offset afterwards. Its labels are the
+# table's column names.
 $catTotLineAt = $sb.Length
 W '<style>table.cats tr.prio-line td{border-top:5px solid var(--accent);border-bottom:1px solid var(--accent);padding:8px 10px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:.04em;font-size:12px}table.cats tr.below td{opacity:.72}table.cats tr.prio-ver td{border-top:3px dashed var(--muted);border-bottom:1px solid var(--muted);padding:8px 10px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;font-size:12px}table.cats tr.prio-done td{border-top:5px solid var(--ticketed);border-bottom:1px solid var(--ticketed);padding:8px 10px;font-weight:700;color:var(--ticketed);text-transform:uppercase;letter-spacing:.04em;font-size:12px}</style>'
 W ('<div class="scroll"><table class="cats"><thead><tr><th>Category</th><th>Done</th><th>To go</th><th>&mdash; waiting</th><th>&mdash; free</th>' + (($pipeBuckets | ForEach-Object { '<th>' + $pipeLabels[$_] + '</th>' }) -join '') + '<th>Total</th><th id="left-to-plan">Left to plan</th><th title="yellow: author work in progress; green: builder work in progress">In progress</th><th>Progress</th><th>Work left</th><th>Rate</th><th>Predicted finish</th></tr></thead><tbody>')
@@ -313,6 +320,12 @@ foreach ($r in $catRows) {
   $cWait = @($cTogoTasks | Where-Object { IsWaiting $_ }).Count
   $cFree = $cTogo - $cWait
   $catDoneAll += $cDone; $catTogoAll += $cTogo; $catWaitAll += $cWait; $catFreeAll += $cFree
+  if ($r.ContainsKey('focus')) {
+    $topDone += $cDone; $topTogo += $cTogo; $topWait += $cWait; $topFree += $cFree
+    foreach ($b in $pipeBuckets) { $pipeTop[$b] += @($cTogoTasks | Where-Object { $_.bucket -eq $b }).Count }
+    $ltpG = $model.leftToPlan
+    if ($ltpG -and $ltpG.byGroup -and $ltpG.byGroup.PSObject.Properties[[string]$cg.id]) { $topLtp += [int]$ltpG.byGroup.([string]$cg.id).count }
+  }
   $cPct = if ($cTot -gt 0) { [int][math]::Round(100 * $cDone / $cTot) } else { 0 }
   W ('<tr' + $rowClass + '>')
   W ('<td class="name">' + $r.label + ' <span class="muted mono">' + (E $cg.id) + '</span></td>')
@@ -359,12 +372,12 @@ W ('<td class="num">' + $bf.ratePerHour + ' <small class="muted">min/h</small></
 W ('<td class="fin">' + (FinCell $bf) + '</td>')
 W '</tr>'
 W '</tbody></table></div>'
-$ltpTot = if ($ltpNone -and $ltpNone.known) { [string]$ltpNone.total } else { '?' }
+$ltpTot = if ($ltpNone -and $ltpNone.known) { [string]$topLtp } else { '?' }
 $catTotItems = @(
-  @('Done', $catDoneAll), @('To go', $catTogoAll), @('Waiting', $catWaitAll), @('Free', $catFreeAll),
-  @('Authoring', $pipeAll['ticketing']), @('Ticketed', $pipeAll['ticketed']), @('Building', $pipeAll['building']),
-  @('Built', $pipeAll['built']), @('Blocked', $pipeAll['blocked']), @('Left to plan', $ltpTot))
-[void]$sb.Insert($catTotLineAt, ('<div class="cat-totals" style="display:flex;flex-wrap:wrap;gap:6px 18px;margin:0 0 10px;font-size:13px">' +
+  @('Done', $topDone), @('To go', $topTogo), @('Waiting', $topWait), @('Free', $topFree),
+  @('Authoring', $pipeTop['ticketing']), @('Ticketed', $pipeTop['ticketed']), @('Building', $pipeTop['building']),
+  @('Built', $pipeTop['built']), @('Blocked', $pipeTop['blocked']), @('Left to plan', $ltpTot))
+[void]$sb.Insert($catTotLineAt, ('<div class="cat-totals" style="display:flex;flex-wrap:wrap;gap:6px 18px;margin:0 0 10px;font-size:13px"><b>Priority list</b>' +
   (($catTotItems | ForEach-Object { '<span><span class="muted">' + $_[0] + '</span> <b>' + $_[1] + '</b></span>' }) -join '') + '</div>' + [Environment]::NewLine))
 W '<div class="note">Done counts tasks that are integrated or done. To go counts everything else, blocked included. Waiting is the part of To go held by a dependency that has not landed yet; free is the rest, which needs only a builder. Authoring, ticketed, building, built and blocked split To go by pipeline stage: authoring is a row a live author is writing the ticket for, built is a row waiting for the integrator. Hover a number for its task ids. Above the line: the priority list (<code>.streams\config.json</code> focus.groups), numbered in the order it is worked, then the completed groups. Below the line: open groups left out of the priority list, paused until the owner adds them.</div>'
 W ('<div class="note"><b>Left to plan</b> counts goals no row exists for yet: the acceptance clauses of READY requirement files under docs\requirements that no row names in its why, title, tests or ticket. A category counts the requirements its scope includes; Not in any group counts the ones no scope includes. ' +
