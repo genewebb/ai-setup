@@ -3414,7 +3414,7 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     Set-Content -Path (Join-Path $r80 '.streams\tasks.json') -Encoding utf8 -Value ($doc80 | ConvertTo-Json -Depth 50)
     $m80 = (& "$S\Get-StreamStatus.ps1" -Repo $r80 -Json | ConvertFrom-Json).sessions.author
     $ids80 = @($m80.list | ForEach-Object { $_.session }) -join ','
-    Case 'board: runner units in flight are working, a sleeping runner''s unit is idle, an ended unit is gone, a silent /loop session is quiet'($m80.live -eq 4 -and $m80.working -eq 2 -and $m80.claimed -eq 1 -and $m80.idle -eq 1 -and $m80.quiet -eq 1 -and $ids80 -eq 'author-80a,author-80b,author-80c,author-80loop') "live=$($m80.live) working=$($m80.working) claimed=$($m80.claimed) idle=$($m80.idle) quiet=$($m80.quiet) ids=$ids80"
+    Case 'board: a claim holder is working, an unclaimed unit in flight is between, a sleeping runner''s unit is idle, an ended unit is gone, a silent /loop session is quiet'($m80.live -eq 4 -and $m80.working -eq 1 -and $m80.between -eq 1 -and $m80.claimed -eq 1 -and $m80.idle -eq 1 -and $m80.quiet -eq 1 -and $ids80 -eq 'author-80a,author-80b,author-80c,author-80loop') "live=$($m80.live) working=$($m80.working) between=$($m80.between) claimed=$($m80.claimed) idle=$($m80.idle) quiet=$($m80.quiet) ids=$ids80"
 
     # ---- 80w. a runner unit waiting on an owner permission prompt is flagged OWNER-WAIT (kit item
     # IN-20261021114057-5e66). Its runner keeps the claim beat fresh, so the board read it as working and raised only an

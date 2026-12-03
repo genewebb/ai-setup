@@ -620,9 +620,12 @@ foreach ($r in @('author', 'build', 'integrate')) {
     # is idle, never quiet, because its runner polls without writing (kit item IN-20261004202801-5449).
     $units = $activity.units
     $isUnit = { param($s) $units -and $units.ContainsKey($s) }
-    $nWork = @($ids | Where-Object { $sessClaim.ContainsKey($_) -or ((& $isUnit $_) -and $units[$_].running) }).Count
+    # working counts only claim holders, so it equals the role's task tile (building, ticketing) at the same instant
+    # (owner 2026-12-03 11:23 EST: "The two should match"); a unit in flight with no claim yet or any more is between.
+    $nWork = @($ids | Where-Object { $sessClaim.ContainsKey($_) }).Count
+    $nBetween = @($ids | Where-Object { -not $sessClaim.ContainsKey($_) -and (& $isUnit $_) -and $units[$_].running }).Count
     $quietIds = @($ids | Where-Object { -not $sessClaim.ContainsKey($_) -and -not (& $isUnit $_) -and (Age $sessLast[$_]) -gt $QuietMinutes })
-    $sessions[$r] = [ordered]@{ live = $ids.Count; claimed = @($ids | Where-Object { $sessClaim.ContainsKey($_) }).Count; working = $nWork; idle = $ids.Count - $nWork - $quietIds.Count; quiet = $quietIds.Count; limitMinutes = $limit
+    $sessions[$r] = [ordered]@{ live = $ids.Count; claimed = $nWork; working = $nWork; between = $nBetween; idle = $ids.Count - $nWork - $nBetween - $quietIds.Count; quiet = $quietIds.Count; limitMinutes = $limit
         quietIds = $quietIds
         list = @($ids | ForEach-Object { [ordered]@{ session = $_; ageMinutes = Age $sessLast[$_]; task = $sessClaim[$_] } }) }
 }
@@ -1194,7 +1197,7 @@ function FinText($f) {
 }
 "groups: " + (($groups | ForEach-Object { "$($_.id) $($_.state) $(FinText $_.forecast)" }) -join ' | ') + " || board $(FinText $boardForecast)"
 # Sessions ride on the tasks line, not a line of their own: the terminal summary is six lines by contract.
-"tasks: " + (($StateBuckets | ForEach-Object { $s = $_; "$s $(@($all | Where-Object { (Bucket $_) -eq $s }).Count)" }) -join ', ') + " | sessions: " + (($sessions.Keys | ForEach-Object { "$_ $($sessions[$_].live) live ($($sessions[$_].working) working, $($sessions[$_].idle) idle$(if ($sessions[$_].quiet) { ", $($sessions[$_].quiet) quiet" })$(if ($_ -eq 'build') { ", $($claimable.count) claimable of $($claimable.ticketed) ticketed" }))" }) -join ', ') +
+"tasks: " + (($StateBuckets | ForEach-Object { $s = $_; "$s $(@($all | Where-Object { (Bucket $_) -eq $s }).Count)" }) -join ', ') + " | sessions: " + (($sessions.Keys | ForEach-Object { "$_ $($sessions[$_].live) live ($($sessions[$_].working) working$(if ($sessions[$_].between) { ", $($sessions[$_].between) between" }), $($sessions[$_].idle) idle$(if ($sessions[$_].quiet) { ", $($sessions[$_].quiet) quiet" })$(if ($_ -eq 'build') { ", $($claimable.count) claimable of $($claimable.ticketed) ticketed" }))" }) -join ', ') +
     $(if ($leftToPlan.known) { " | left to plan $($leftToPlan.total) of $($leftToPlan.clauses) clauses ($($leftToPlan.notInGroup) in no group)" } else { " | left to plan unknown: $($leftToPlan.reason)" })
 "owner: questions $(@($model.owner.questions).Count) ($(@($model.owner.escalations).Count) to answer, $(@($model.owner.questions).Count - @($model.owner.escalations).Count) applied defaults), prompts $(@($model.owner.prompts).Count), gates $(@($model.owner.gates).Count), worktrees $(@($model.owner.worktrees).Count)"
 "inbox: " + (($inbox.Keys | ForEach-Object { "$(($_ -replace '^stream-', '')) $($inbox[$_].open)" }) -join ', ')

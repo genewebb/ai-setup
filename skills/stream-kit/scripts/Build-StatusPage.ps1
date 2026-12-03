@@ -181,7 +181,10 @@ if ($model.sessions) {
     $wk = if ($null -ne $rp.Value.working) { $rp.Value.working } else { $rp.Value.claimed }
     $id = if ($null -ne $rp.Value.idle) { $rp.Value.idle } else { [int]$rp.Value.live - [int]$wk }
     $qt = if ([int]$rp.Value.quiet -gt 0) { ' &middot; ' + $rp.Value.quiet + ' quiet' } else { '' }
-    W ('<a class="tile" href="#sessions"><b>' + $rp.Value.live + '</b><span>' + $label + ' live &middot; ' + $wk + ' working &middot; ' + $id + ' idle' + $qt + '</span></a>')
+    # between: a unit in flight that holds no claim (starting up, or finishing after its hand-off), so working always
+    # equals the role's task tile.
+    $bt = if ([int]$rp.Value.between -gt 0) { ' &middot; ' + $rp.Value.between + ' between tasks' } else { '' }
+    W ('<a class="tile" href="#sessions"><b>' + $rp.Value.live + '</b><span>' + $label + ' live &middot; ' + $wk + ' working' + $bt + ' &middot; ' + $id + ' idle' + $qt + '</span></a>')
     # Beside the builders: whether there is anything for them to take. A builder that claims NONE writes nothing, so
     # it never counts as live, and "0 builders" alone cannot tell an empty queue from dead sessions.
     if ($rp.Name -eq 'build' -and $model.claimable) {
