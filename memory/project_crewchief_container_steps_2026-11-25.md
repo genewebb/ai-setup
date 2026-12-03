@@ -97,3 +97,49 @@ clone of 9302 -> 9312 node 0, DB stack cpm01-profisee2 VM 9311 node 1, one pair 
 Windows-Phase-Plan.md step 7 (8b68bcf7). Slow Prepare = app VM ssh hang (sshd accepts, command never starts) caught by
 120 s timeout+retry 20x in step 6; look into it after idle P7. b233d7de: SQL backup paths use server separator.
 Clone keeps 9302's ssh host key: add 172.16.10.122 to crewchief_known_hosts after clone.
+11/27 17:40 STEP 6 PASSED (idle P7 day 20261127-101247 = same 3/2310 outliers as busy day). ssh hang ROOT CAUSE: PowerShell
+reading Win32-OpenSSH 9.5p2 sshd stdin pipe directly loses data/EOF 7-8% (handshake made it 100%; -InputFormat None no
+help); native findstr on same pipe 0/100. FIX e643141d: RemoteCommand = "findstr /r /c:. | powershell ..." + stdin =
+base64 76-char lines (WindowsContainerScripts.StandardInput). 200/200 + 120/120 live clean. Pair CLI redeployed
+(backup C:\Deploy\CrewChief-Pair\cli.before-20261127-ssh). Repro scripts: scratchpad ssh_repro*.ps1. Any other tool sending
+stdin to PowerShell over Windows sshd has the same fault.
+
+2026-11-27 20:50 EST: step 7 size B built. SQL VM 9311 (stack cpm01-profisee2, 172.16.10.121, forward tai-psql-14432) and
+app VM 9312 (clone of 9302, 172.16.10.122, name CPM01-PROF2, same container hostname CPM01-PROFC1). Both sizes Healthy 21/21.
+Lessons: service login on 9311 recreated with 9301's SID; IIS binding moved to .122; configure on an existing DB blanks
+ClientId/ClusterId/Server2ServerApiKey (3 of 3), repaired by profisee-phase/scripts/restore_blanked_keys.py; never
+reconfigure again. Per run: stop other container, front switch, restart this container, 21/21, API key, box set.
+
+2026-11-27 21:30 EST: B smoke showed the copied Connect baseline names A's SQL (connex.tServiceConfiguration), so B read/wrote
+A's DBs. Fix: pair workload phase/step7-size-b-baseline (reset, connect-objects-reset with box set B, backup) = 9311's own
+baseline; 9311 got its own ConnectExport. CLI capability preflight has NO bypass and probes only top-level inline steps:
+wrap building blocks in a RunWorkload-only parent. Timed runs step7_time_runs.py ABABAB started 21:30 (7e916795).
+
+2026-11-27 22:25 EST: step 7 time test DONE (results docs/isolation/profisee-phase/results/step7-20261127).
+6/6 Succeeded. Median whole run A 480 s vs B 487 s; batches 2.8-5.5 s both; no VM pegged. Step 7 state = wait (Gene's read).
+Pair left on size A (box set A, front A, B container stopped).
+
+2026-11-28 12:30 EST: step 7 1M time test DONE (9ae8339d; results docs/isolation/profisee-phase/results/step7-1m-20261128).
+6/6 Succeeded. Median whole run A 1,851 s vs B 1,893 s; batches 380-500 s each, within 14 s between sizes; no VM pegged.
+ModelSourcePDATA1M.bak on both SQL VMs (note 10 U29). Runner: step7_time_runs.py <out> ABABAB 1M. Pair left on size A.
+
+2026-11-28 18:23 EST: Gene CLOSED step 7 (dbe08f97). Next = step 8 "Later" items in Windows-Phase-Plan.md (Gene picks).
+
+2026-11-28 18:50 EST: Gene picked step 8 "CrewChief build steps". Gap table in Windows-Phase-Plan.md step 8. Built
+b1d1cd81: WindowsContainer Configure guard (allowExistingDatabase, default refuse; DB_ID check in container via SqlClient;
+exit 4 exists / 6 unreachable; dropMaestroDatabase=true skips). Unit 4741 green; not live; pair CLI not redeployed.
+Scope question (clone build vs full ProxmoxVm port; rebuild B vs throwaway pair; lab pack vs pair folder) unanswered.
+
+**Step 8 built 11/28 (NOT run live; Gene scope 18:55).** fcef33b6 SqlContainer CopyBackup/Login/SettingsGate/TuneHost
+(+ ISshCommandRunner.StreamAsync); 0dc09550 ProxmoxStep (census 32, help 80); 681a1831 CombineServerPath joins
+Linux folders with '/' (relocateFiles only); cb46a84a lab pack `CrewChief/packs/lab` (gen `packs/tools/generators/lab/
+gen_lab.py` + test_gen_lab.py, Test-Pack PASS, help 81 /help/packs/lab): Pair input, rows lab/pairs `<pair>.<Field>`,
+secrets only tokens in lab/secrets (Lab:* + UserCredentials:SqlAdmin*/ProfAdminClientId), seeded values PLACEHOLDERS.
+Needs: app source VM with image but NO container (Run replaceExisting false); SQL source untuned with blank disks.
+lab-app-vm-build moves the front (lab-size-switch) before WaitHealthy: shared ExternalUrl. Planning design doc has
+an as-built table. Live proof needs Gene's OK.
+11/29 00:0x Gene: KEEP "build moves the front" (shared ExternalUrl). Follow-up 2a551f94: no gw on net1 cloud-init,
+known-hosts accept-new note (remove old lines before rebuilding a pair on the same address). Live proof also needs
+PREPARED source VMs (app with image, no container; untuned SQL with blank disks): none exist yet.
+
+2026-11-29 18:14 Gene's answers (18:11): Go for the lab pack live proof; secrets to-do list given (export first, import C:/Tmp/smvmtr1_crewchief.json, copy it to C:/Deploy/Secrets, delete C:/Tmp secret files); size B recommendation given but NOT answered (rebuild B with the lab pack under new VM ids, old B stopped as fallback, Gene deletes old B after the proof); sign-in pending; travel passphrase later. Open decisions before any live step: app source VM, SQL source VM, which CrewChief data folder, lab/secrets mapping, real reference values. Restart prompt: D:/devops/repos/speed-merchants/docs/isolation/PROMPT-restart-2026-11-29.md (SMVMTR1 reboot).

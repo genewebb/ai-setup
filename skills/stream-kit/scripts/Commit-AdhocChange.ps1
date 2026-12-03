@@ -166,8 +166,10 @@ try {
         "COMMIT SKIPPED $Id (git policy: $($gitPolicy.Why))"; exit 0
     }
     $staleLock = Clear-StaleGitIndexLock $P $Session $Repo; if ($staleLock) { "STALE-INDEX-LOCK removed $staleLock" }
-    [void](Invoke-Git $Repo (@('add', '-A', '--') + $paths))
-    [void](Invoke-Git $Repo (@('commit', '-q', '-m', "${Id}: $Title", '-m', "Committed by stream-adhoc ($Session); build and targeted test ($TestFilter) PASS on main.", '-m', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>', '--') + $paths))
+    Invoke-GitLockRetry $P $Session $Repo {
+        [void](Invoke-Git $Repo (@('add', '-A', '--') + $paths))
+        [void](Invoke-Git $Repo (@('commit', '-q', '-m', "${Id}: $Title", '-m', "Committed by stream-adhoc ($Session); build and targeted test ($TestFilter) PASS on main.", '-m', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>', '--') + $paths))
+    }
     $applied = $false
     $sha = (Invoke-Git $Repo @('rev-parse', '--short', 'HEAD')) | Select-Object -First 1
     Add-Decision $P $Session "adhoc $Id committed as $sha"

@@ -171,8 +171,11 @@ $report = [Collections.Generic.List[string]]::new()
     }
     $doc.tasks = @($doc.tasks) + $new
     if ($Role -eq 'integrate') {
-        foreach ($gid in @($new | ForEach-Object { $_.group } | Select-Object -Unique)) {
-            $fixIds = @($new | Where-Object { $_.group -eq $gid } | ForEach-Object { $_.id }) -join ', '
+        # A fix filed from a suite run (fullRun) never reopens a group: a full-run failure is its own item and never
+        # reopens a closed group (owner ruling 2026-12-02 21:45 EST). A gate-fail fix still reopens.
+        $reopeners = @($new | Where-Object { -not $_['fullRun'] })
+        foreach ($gid in @($reopeners | ForEach-Object { $_.group } | Select-Object -Unique)) {
+            $fixIds = @($reopeners | Where-Object { $_.group -eq $gid } | ForEach-Object { $_.id }) -join ', '
             foreach ($it in @($doc.tasks | Where-Object { $_.group -eq $gid -and $_.kind -eq 'integration' -and $_.state -eq 'done' })) {
                 Set-TaskState $it 'ticketed' 'integrate' $Session "reopened: fix task(s) $fixIds added after the suites passed; re-run before the group closes"
                 $report.Add("REOPENED $($it.id)")

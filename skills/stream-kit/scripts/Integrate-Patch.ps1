@@ -142,8 +142,10 @@ if (-not $NoCommit) {
             $ucTitle = if ($ucRow) { [string]$ucRow.title } else { 'commit retry' }
             try {
                 $staleLock = Clear-StaleGitIndexLock $P $Session $Repo; if ($staleLock) { "STALE-INDEX-LOCK removed $staleLock" }
-                [void](Invoke-Git $Repo (@('add', '-A', '-f', '--') + $ucPaths))
-                [void](Invoke-Git $Repo (@('commit', '-q', '-m', "${ucId}: $ucTitle", '-m', "Commit retried by stream-integrate ($Session): the commit after integration failed at $($uc.at).", '-m', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>', '--') + $ucPaths))
+                Invoke-GitLockRetry $P $Session $Repo {
+                    [void](Invoke-Git $Repo (@('add', '-A', '-f', '--') + $ucPaths))
+                    [void](Invoke-Git $Repo (@('commit', '-q', '-m', "${ucId}: $ucTitle", '-m', "Commit retried by stream-integrate ($Session): the commit after integration failed at $($uc.at).", '-m', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>', '--') + $ucPaths))
+                }
                 $ucSha = (Invoke-Git $Repo @('rev-parse', '--short', 'HEAD')) | Select-Object -First 1
                 Add-Decision $P $Session "commit retry of $ucId committed as $ucSha (it failed at $($uc.at): $($uc.why))"
                 "COMMIT-RETRIED $ucId $ucSha"
@@ -397,8 +399,10 @@ if ($batchMax -gt 1) {
                 }
                 try {
                     $staleLock = Clear-StaleGitIndexLock $P $Session $Repo; if ($staleLock) { "STALE-INDEX-LOCK removed $staleLock" }
-                    [void](Invoke-Git $Repo (@('add', '-A', '-f', '--') + $paths))
-                    [void](Invoke-Git $Repo (@('commit', '-q', '-m', "$($r.id): $($r.title)", '-m', "Integrated by stream-integrate ($Session) in $bId; grader PASS on main.", '-m', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>', '--') + $paths))
+                    Invoke-GitLockRetry $P $Session $Repo {
+                        [void](Invoke-Git $Repo (@('add', '-A', '-f', '--') + $paths))
+                        [void](Invoke-Git $Repo (@('commit', '-q', '-m', "$($r.id): $($r.title)", '-m', "Integrated by stream-integrate ($Session) in $bId; grader PASS on main.", '-m', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>', '--') + $paths))
+                    }
                     $sha = (Invoke-Git $Repo @('rev-parse', '--short', 'HEAD')) | Select-Object -First 1
                     Add-Decision $P $Session "committed $($r.id) as $sha ($bId)"
                     "COMMITTED $($r.id) $sha"; $done += [string]$r.id
@@ -679,11 +683,13 @@ if ($gcode -eq 0) {
     }
     try {
         $staleLock = Clear-StaleGitIndexLock $P $Session $Repo; if ($staleLock) { "STALE-INDEX-LOCK removed $staleLock" }
-        [void](Invoke-Git $Repo (@('add', '-A', '-f', '--') + $paths))
         $msg = if ($heldIds.Count) { "$(@([string]$t.id) + $heldIds -join ' + '): $($t.title)" } else { "$($t.id): $($t.title)" }
         $body = "Integrated by stream-integrate ($Session); grader PASS on main."
         if ($heldIds.Count) { $body += " Co-landed with $($heldIds -join ', ') (artifacts.coLandWith): " + (@($heldRows | ForEach-Object { $hid2 = [string]$_.id; $hr2 = @($doc.tasks | Where-Object { [string]$_.id -eq [string]$hid2 }) | Select-Object -First 1; "$($hid2): $(if ($hr2) { $hr2.title })" }) -join '; ') }
-        [void](Invoke-Git $Repo (@('commit', '-q', '-m', $msg, '-m', $body, '-m', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>', '--') + $paths))
+        Invoke-GitLockRetry $P $Session $Repo {
+            [void](Invoke-Git $Repo (@('add', '-A', '-f', '--') + $paths))
+            [void](Invoke-Git $Repo (@('commit', '-q', '-m', $msg, '-m', $body, '-m', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>', '--') + $paths))
+        }
         $sha = (Invoke-Git $Repo @('rev-parse', '--short', 'HEAD')) | Select-Object -First 1
         if ($heldIds.Count) { Write-UncommittedRows @(Read-UncommittedRows | Where-Object { [string]$_.id -notin $heldIds }) }
         Add-Decision $P $Session "committed $($t.id) as $sha$(if ($heldIds.Count) { " with held co-land row(s) $($heldIds -join ', ')" })"
@@ -762,9 +768,11 @@ if ($gcode -eq 0) {
     # The patch names only the files the builder changed. A write-set file the patch never touched can still differ:
     # one a dependency landed on main after the worktree was cut is on main and absent from the worktree, so the check
     # read code on main the worktree never had (G14.R4F68, kit item IN-20261019210040-3dac). Exact write-set paths only.
+    # A path under .streams/ is kit state the grade reads in place on main (a row's own check), never worktree content,
+    # so its difference says nothing about the code (kit item IN-20261128113756-9ed0).
     if ($wt -and (Test-Path $wt)) {
         $patched = @(Get-PatchPaths $patch)
-        $wsOnly = @(@($t.writeSet) | ForEach-Object { "$_" -replace '\\', '/' } | Where-Object { $_ -and $_ -notmatch '[*?]' -and $_ -notmatch '/$' -and $_ -notin $patched })
+        $wsOnly = @(@($t.writeSet) | ForEach-Object { "$_" -replace '\\', '/' } | Where-Object { $_ -and $_ -notmatch '[*?]' -and $_ -notmatch '/$' -and $_ -notin $patched -and $_ -notmatch '^\.streams/' })
         $wsDiff = @($wsOnly | Where-Object { -not (Test-SameContent $Repo $wt @($_)) })
         if ($wsDiff.Count) { $why += "write-set file(s) outside the patch differ between main and the worktree: $($wsDiff -join ', ')" }
     }

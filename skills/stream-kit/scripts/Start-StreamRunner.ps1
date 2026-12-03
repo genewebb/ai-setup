@@ -26,7 +26,7 @@
 # released, outside the focus), the last unit's session, outcome, row, minutes and cost, this runner's tally, and when
 # it looks again; the block repeats when the reason changes and a one-line "still idle" every -IntervalSeconds. The
 # same report is in the state file (idle, lastUnit, tally). TIMED roles (integrate 600 s, plan 600 s, kit 600 s,
-# status 900 s, coordinator 1200 s) launch once per interval, measured start to start.
+# status 300 s (owner 2026-12-01: page every 5 minutes), coordinator 1200 s) launch once per interval, measured start to start.
 #
 # PRE-STAGE (2026-10-06 prestage-runner-design 3.2). A work unit used to start with 10 to 20 tool calls of board
 # plumbing - inbox list and take, lessons read, claim, worktree, kept-patch restore, author-grader RED - each paid at
@@ -111,7 +111,7 @@ $mode = if ($Live) { 'live' } elseif ($Stream) { 'stream' } else { 'print' }
 
 # author and build: the FALLBACK gate re-check while the runner watches the board files (Wait-ForBoardChange); a write
 # to tasks.json or the role's inbox re-checks the gate within seconds whatever this says.
-$defaults = @{ author = 300; build = 300; integrate = 600; plan = 600; kit = 600; status = 900; coordinator = 1200 }
+$defaults = @{ author = 300; build = 300; integrate = 600; plan = 600; kit = 600; status = 300; coordinator = 1200 }
 if ($IntervalSeconds -le 0) { $IntervalSeconds = $defaults[$Role] }
 # A build unit is limited to 90 minutes, not the 45-minute build CLAIM limit: the claim limit is about beats, and a
 # live unit's claims are beaten by the runner while its transcripts grow (Get-UnitActivityTime). A build with two verifier rounds outruns 45 minutes, and on 2026-10-04 units were killed mid-build at
@@ -140,9 +140,10 @@ $command = @{
     coordinator = "/stream-coordinator once repo: $Repo"
 }[$Role]
 $idPrefix = @{ author = 'author'; build = 'build'; integrate = 'integ'; plan = 'plan'; status = 'status'; kit = 'kit'; coordinator = 'coord' }[$Role]
-$runnerId = New-SessionId "runner-$Role"
+$reexecIds = Get-RunnerReexecIds
+$runnerId = if ($reexecIds) { $reexecIds.runner } else { New-SessionId "runner-$Role" }
 $tabToken = if ($Tab) { ($Tab -replace '[^A-Za-z0-9]+', '_').Trim('_') } else { '' }
-$stableSession = New-SessionId $idPrefix
+$stableSession = if ($reexecIds -and $reexecIds.session.StartsWith("$idPrefix-")) { $reexecIds.session } else { New-SessionId $idPrefix }
 $lessonsFile = Join-Path $P.Root "lessons\$Role.md"
 $modDir = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\mods\stream-unit'))
 $preStage = $gated -and -not $NoPreStage
@@ -196,6 +197,11 @@ function Get-ActionableInboxItems($doc) {
         if ($Role -eq 'author') { foreach ($t in $doc.tasks) { if ($t -is [Collections.IDictionary] -and $t.Contains('spill') -and $t['spill'] -and [string]$t.state -in @('planned', 'ticketing', 'ticketed')) { [void]$spilled.Add([string]$t.id) } } }
         # An item naming no row, or a row not on the board, is kept: nothing says it is frozen.
         $open = @($open | Where-Object { -not $_.task -or $_.task -eq '-' -or -not $known.Contains([string]$_.task) -or $fs.Contains([string]$_.task) -or $spilled.Contains([string]$_.task) })
+        # A row another session holds with a live claim cannot be worked by a new unit, so its item waits until that
+        # claim ends; the board watch wakes the gate when it does (kit item IN-20261128044214-a495).
+        $held = [Collections.Generic.HashSet[string]]::new()
+        foreach ($t in $doc.tasks) { if ($t.claim -and (Test-ClaimLive $t)) { [void]$held.Add([string]$t.id) } }
+        if ($held.Count) { $open = @($open | Where-Object { -not $_.task -or -not $held.Contains([string]$_.task) }) }
     }
     $open
 }
@@ -435,10 +441,14 @@ function Get-TimedGate($doc) {
         $why.Add("$inboxSkill inbox: no open item")
     }
     if ($Role -eq 'integrate') {
+        # A stream-integrate item the integrator held with an `until:` time backs off the built-row and integrating-group
+        # launches until that time (lib Get-InboxBackoffHold); an open item and a run in flight still launch.
+        $bo = Get-InboxBackoffHold $P $inboxSkill
         $cl = Get-Claimable $P $doc 'integrate'
-        if ($cl.ids.Count) { $script:timedWhy = @(); return "built $($cl.ids.Count) ($($cl.ids[0])) focus $($cl.focusGroup) ($($cl.focusSource))" }
+        if ($cl.ids.Count -and -not $bo) { $script:timedWhy = @(); return "built $($cl.ids.Count) ($($cl.ids[0])) focus $($cl.focusGroup) ($($cl.focusSource))" }
         $integrating = @($doc.groups | Where-Object { [string]$_.state -eq 'integrating' } | ForEach-Object { [string]$_.id })
-        if ($integrating.Count) { $script:timedWhy = @(); return "group $($integrating -join ', ') integrating (suites, fix tasks, close)" }
+        if ($integrating.Count -and -not $bo) { $script:timedWhy = @(); return "group $($integrating -join ', ') integrating (suites, fix tasks, close)" }
+        if ($bo) { $why.Add("$($bo.id) held by $($bo.by) until $(Format-Local $bo.until): built rows and integrating groups wait for it") }
         if (Test-IntegratorLock $P $stableSession) {
             $beat = $null
             try { $beat = [datetime]::Parse([string](Get-Content -Raw $P.IntLock | ConvertFrom-Json -AsHashtable)['beat'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal) } catch { }
@@ -455,8 +465,8 @@ function Get-TimedGate($doc) {
             if ($lockWhy -eq 'stale-beat') { $why.Add("integrator lock beat $(Format-Local $beat) is from before the last unit ended: no run in flight") }
         }
         if ($cl.waiting.Count) { $w0 = $cl.waiting[0]; $why.Add("$($cl.waiting.Count) built row(s) wait on a dependency that has not landed ($($w0.id) after $(@($w0.dependsOn | Where-Object { $_ -and (Get-Task $doc $_).state -notin @('integrated', 'done') }) -join ', '))") }
-        $why.Add("no built row in the focus set$(if ($cl.notFocus) { " ($($cl.notFocus) built row(s) in other groups wait for their group)" })")
-        $why.Add('no group integrating')
+        if ($cl.ids.Count) { $why.Add("built $($cl.ids.Count) ($($cl.ids -join ', ')) held back") } else { $why.Add("no built row in the focus set$(if ($cl.notFocus) { " ($($cl.notFocus) built row(s) in other groups wait for their group)" })") }
+        if ($integrating.Count) { $why.Add("group $($integrating -join ', ') integrating, held back") } else { $why.Add('no group integrating') }
     } elseif ($Role -eq 'coordinator') {
         # The coordinator is the only role that applies owner answers, so an open one launches it whatever else is live.
         $oa = @(Read-InboxItems (Get-InboxPath $P 'owner-answers') | Where-Object { Test-InboxOpen $_ 'owner-answers' $P })
@@ -742,11 +752,7 @@ function Write-UnitPacket([string] $Session, $doc, $Row, $Item, [string[]] $Stag
         $ticketRel = Get-RowArtifact $Row 'ticket'
         $ticketPath = if ($ticketRel) { if ([IO.Path]::IsPathRooted($ticketRel)) { $ticketRel } else { Join-Path $Repo $ticketRel } } else { '' }
         if ($ticketPath -and (Test-Path -LiteralPath $ticketPath)) {
-            $para = [Collections.Generic.List[string]]::new()
-            foreach ($tl in @(Get-Content -LiteralPath $ticketPath -TotalCount 80)) {
-                if ($para.Count) { if (-not $tl.Trim()) { break }; $para.Add($tl) }
-                elseif ($tl -match 'READ[ -]FIRST') { $para.Add($tl) }
-            }
+            $para = @(Get-TicketReadFirst $ticketPath)
             if ($para.Count) { $md.Add('## Ticket READ-FIRST (copied from the ticket; it overrides your default fix)'); $md.Add(''); foreach ($l in $para) { $md.Add($l) }; $md.Add('') }
         }
         if ($Row -and $Role -eq 'author') {
@@ -1567,12 +1573,43 @@ $startJitter = & $envSeconds 'STREAM_RUNNER_START_JITTER_SECONDS' 30
 $busyRetryMax = & $envSeconds 'STREAM_RUNNER_BUSY_RETRY_SECONDS' 30
 # A -Live unit's transcript is read every STREAM_RUNNER_QUOTA_CHECK_SECONDS (10) for a usage-limit rejection.
 $quotaCheckSeconds = [Math]::Max(1, (& $envSeconds 'STREAM_RUNNER_QUOTA_CHECK_SECONDS' 10))
+# The code this process loaded; a later publish changes the files but not this process (kit item IN-20261129031230-25f8).
+$script:codeHash = Get-RunnerCodeHash $PSScriptRoot
+$script:staleSeen = $false
 $firstTick = $true
 while ($true) {
     if (Test-StopRequested) {
         $state.status = 'stopped (STOP file)'; Write-RunnerState $state
         Get-OwnStopFile | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Remove-Item -LiteralPath $_ -ErrorAction SilentlyContinue }
         "STOP file found; runner exits"; break
+    }
+    # Between units (no unit runs here, and a work runner's claim ended with its unit): when the published scripts differ
+    # from the ones this process loaded, the runner starts itself again in this console with the same arguments, runner
+    # id and session (STREAM_RUNNER_REEXEC_IDS), so the published code runs from the next unit. The first process stays
+    # as a launcher: a re-started child that finds stale code again exits with 42 and the launcher starts the next one,
+    # so at most two runner processes live per tab. STREAM_RUNNER_REEXEC=0 keeps the old behavior: say STALE-CODE once.
+    if (-not $script:staleSeen -and (Get-RunnerCodeHash $PSScriptRoot) -ne $script:codeHash) {
+        $script:staleSeen = $true
+        $state.staleCode = Get-Now; Write-RunnerState $state
+        if ([Environment]::GetEnvironmentVariable('STREAM_RUNNER_REEXEC') -eq '0') {
+            "$(Get-TabNow) STALE-CODE Start-StreamRunner.ps1 or lib\*.ps1 changed since this runner started (pid $PID); restart it to load the published code"
+        } elseif ([Environment]::GetEnvironmentVariable('STREAM_RUNNER_REEXEC_CHILD') -eq '1') {
+            $state.status = 'restarting (stale code)'; Write-RunnerState $state
+            "$(Get-TabNow) STALE-CODE REEXEC pid $PID hands back to its launcher to load the published code"
+            exit 42
+        } else {
+            $state.status = 'restarting (stale code)'; Write-RunnerState $state
+            $reexecArgs = Get-RunnerReexecArgs $PSCommandPath $PSBoundParameters
+            $env:STREAM_RUNNER_REEXEC_IDS = "$runnerId|$stableSession"
+            $env:STREAM_RUNNER_REEXEC_CHILD = '1'
+            $reexecCode = 42
+            while ($reexecCode -eq 42) {
+                "$(Get-TabNow) STALE-CODE REEXEC runner $runnerId session $stableSession starts again with the published code"
+                & (Get-Process -Id $PID).Path @reexecArgs
+                $reexecCode = $LASTEXITCODE
+            }
+            exit $reexecCode
+        }
     }
     if (Test-AllClosed) { $state.status = 'stopped (all groups closed)'; Write-RunnerState $state; "every group is closed; runner exits"; break }
     # For the status role -MaxRuns counts script ticks as well as units (a self-test runs one tick and stops).

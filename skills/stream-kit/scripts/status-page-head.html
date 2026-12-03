@@ -21,7 +21,7 @@
   color-scheme:dark;}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Source Sans 3",system-ui,sans-serif;padding:0 16px}
-.wrap{max-width:1180px;margin:0 auto;padding-block:26px 56px;display:grid;gap:22px}
+.wrap{max-width:1500px;margin:0 auto;padding-block:26px 56px;display:grid;gap:22px}
 h1,h2{font-family:"Barlow Condensed","Arial Narrow",sans-serif;font-weight:700;margin:0;letter-spacing:.01em;text-wrap:balance}
 h1{font-size:2.1rem}
 h2{font-size:1.2rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
@@ -78,8 +78,8 @@ a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 details>summary{cursor:pointer;color:var(--muted);font-size:.85rem}
 td.name{font-weight:600}
 td.bar-cell{min-width:190px}
-/* Priority categories carries 16 columns since the pipeline-stage split; compact it so it fits the 1180px column
-   without a horizontal scroll: tighter cells, a narrower bar, and the rate/finish sub-lines allowed to wrap. */
+/* Priority categories carries 17 columns: a column narrower than 1500px hides Predicted finish behind a horizontal
+   scroll. The cells stay compact too: tighter cells, a narrower bar, and the rate/finish sub-lines allowed to wrap. */
 table.cats th,table.cats td{padding:6px 5px}
 table.cats th{letter-spacing:.02em}
 table.cats td.bar-cell{min-width:96px}

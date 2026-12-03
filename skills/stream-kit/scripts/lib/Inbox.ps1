@@ -200,6 +200,23 @@ function Get-InboxHeldRows($P) {
     $busy
 }
 
+# A role that parks its own item with a time (`held` with `until:`) says it cannot work until then. The integrator held
+# its drain item 30 min while restore on main failed on a NuGet feed fault, yet its runner launched a unit right after
+# each one ended (19:08, 19:16, 19:25 EST 2026-11-29), because the built rows still gated it (kit item
+# IN-20261130002559-2705). Returns the held item of $Skill with the EARLIEST `until` still ahead, as @{ id; until; by },
+# or $null. A hold with only an `after:` condition backs nothing off: it has no end the runner can wait for.
+function Get-InboxBackoffHold($P, [string] $Skill) {
+    $best = $null
+    $now = (Get-Date).ToUniversalTime()
+    foreach ($it in @(Read-InboxItems (Get-InboxPath $P $Skill))) {
+        if ($it.status -ne 'held' -or (Test-InboxHoldMet $it $P)) { continue }
+        $c = Get-InboxHoldCondition $(if ($it.holdNote) { $it.holdNote } else { $it.note })
+        if (-not $c -or $null -eq $c.until -or $c.until -le $now) { continue }
+        if (-not $best -or $c.until -lt $best.until) { $best = @{ id = [string]$it.id; until = $c.until; by = [string]$it.statusBy } }
+    }
+    $best
+}
+
 # The work files a unit changed under .streams\ since it started (tickets, graders, checks, verdicts, patches, plans),
 # relative to .streams\. Bookkeeping folders and files are left out: they change on every cycle and say nothing about
 # how far the work got.

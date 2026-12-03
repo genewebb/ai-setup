@@ -4,7 +4,7 @@
 # -Group defaults to the focus group. The group set is lib\Activation.ps1 Get-GroupSet (rows whose EFFECTIVE group is
 # <G>). A group may close when ALL of these hold:
 #   1. every non-fix (origin not integration) code/docs/mockup row of the set is integrated or done;
-#   2. the latest finished Tier 2 run of <G> started AFTER the last of those rows integrated, and is attributed
+#   2. the latest finished Tier 2 run of <G> (for a closed <G>, the latest started by its closedAt) started AFTER the last of those rows integrated, and is attributed
 #      (Register-SuiteFailures.ps1 wrote its attribution). A group with no build row and no fix row (gates and its
 #      integration row only) needs no Tier 2 run: with none it skips rules 2-4 and prints CLOSE-OK <G> tier2 none;
 #   3. every row of the set integrated after that run started is a fix row (origin integration) and a Tier 3 retest of
@@ -41,7 +41,10 @@
 # reason, by, at } and prints EXEMPTED-PENDING <G> <test> (exit 0); a match takes the normal path. A value shaped like
 # a row id (<G>.R<n>F.., <G>.KF.., <G>.T..) is REFUSED (exit 2): a pending exemption needs the exact test name.
 # Prints CLOSE-OK <G> ... (exit 0), one CLOSE-REFUSED <reason> line per unmet rule (exit 1), or
-# CLOSE-BLOCKED <G> <test> lines (exit 3). Closing itself (rows done, group closed) is Close-Group.ps1 (stream-integrate step C).
+# CLOSE-BLOCKED <G> <test> lines (exit 3).
+# An open fix row a Tier 2 run filed (fullRun) that is not this close's own evidence run does not refuse OPEN-FIX while a
+# group a role works now (released or integrating, not frozen, in an owner-set focus) can take it: CLOSE-OK then ends
+# 'carry <G> <ids>' and Close-Group.ps1 moves those rows there (owner ruling 2026-12-02 21:45 EST). Closing itself (rows done, group closed) is Close-Group.ps1 (stream-integrate step C).
 param(
     [Parameter(Mandatory)] [string] $Repo,
     [string] $Group = '',
@@ -50,7 +53,12 @@ param(
     [switch] $Unblock,
     [string] $Exempt = '',
     [string] $Reason = '',
-    [switch] $Pending
+    [switch] $Pending,
+    # Owner ruling 2026-12-02 21:30 EST: a group closes on the tests in its code path, not the full suite. With -Impact
+    # rules 2, 3, 4 (the retest part), 6 and 7 give way to rule I: .streams\logs\<G>.impact.txt (Invoke-ImpactRetest.ps1)
+    # started after the last build row of the set landed, fix rows included, ended with SUMMARY ... fail 0, and holds a
+    # PASS line for every landed build row that has a check. Rules 1, 4 (no fix row open) and 5 still hold.
+    [switch] $Impact
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Streams.ps1"
@@ -108,7 +116,13 @@ if ($Exempt) {
 }
 $isFix = { param($t) $t.Contains('origin') -and [string]$t['origin'] -eq 'integration' -and $t.kind -ne 'integration' }
 $refused = [Collections.Generic.List[string]]::new()
-
+# Owner ruling 2026-12-02 21:45 EST: a full-run failure is its own item and never holds a close. An open fix row a
+# Tier 2 run filed (fullRun) that is not this close's own evidence is carried to the first group a role works now
+# (released or integrating, not frozen, in an owner-set focus), and CLOSE-OK names it (carry <G> <ids>) so
+# Close-Group.ps1 moves exactly those rows. With no such group the row still refuses as OPEN-FIX.
+$carryTo = Get-WorkedGroup $doc $P @($Group)
+$carried = [Collections.Generic.List[string]]::new()
+$isCarry = { param($t, $ownRun) $carryTo -and $t.Contains('fullRun') -and [string]$t['fullRun'] -and [string]$t['fullRun'] -ne $ownRun }
 # 1. non-fix rows landed
 $work = @($rows | Where-Object { $_.kind -in $script:BuildKinds -and -not (& $isFix $_) })
 $open = @($work | Where-Object { $_.state -notin @('integrated', 'done') })
@@ -116,8 +130,41 @@ if ($open.Count) { $refused.Add("OPEN-ROWS $($open.Count) row(s) not integrated:
 $lastPatch = [datetime]::MinValue
 foreach ($t in $work) { $at = Get-IntegratedAt $t; if ($at -and $at -gt $lastPatch) { $lastPatch = $at } }
 
+if ($Impact) {
+    # I. the impact retest after the last landed build row, every row check green
+    $lastAny = [datetime]::MinValue
+    foreach ($t in @($rows | Where-Object { $_.kind -in $script:BuildKinds })) { $at = Get-IntegratedAt $t; if ($at -and $at -gt $lastAny) { $lastAny = $at } }
+    $ipath = Join-Path $Repo ".streams\logs\$Group.impact.txt"
+    $ihead = ''
+    if (-not (Test-Path -LiteralPath $ipath)) { $refused.Add("NO-IMPACT no .streams\logs\$Group.impact.txt (run Invoke-ImpactRetest.ps1 -Group $Group)") }
+    else {
+        $il = @(Get-Content -LiteralPath $ipath)
+        if ($il.Count -eq 0 -or $il[0] -notmatch "^IMPACT-RETEST $([regex]::Escape($Group)) head (\S+) dirty-files \d+ started (\S+)$") { $refused.Add("IMPACT-MALFORMED $Group.impact.txt has no IMPACT-RETEST $Group header") }
+        else {
+            $ihead = $Matches[1]; $istart = ConvertTo-UtcTime $Matches[2]
+            if ($istart -le $lastAny) { $refused.Add("IMPACT-STALE $Group.impact.txt started $($istart.ToString('yyyy-MM-ddTHH:mm:ssZ')), before the last build row landed at $($lastAny.ToString('yyyy-MM-ddTHH:mm:ssZ'))") }
+            $sum = @($il | Where-Object { $_ -match "^SUMMARY $([regex]::Escape($Group)) rows \d+ classes \d+ pass \d+ fail (\d+) " })
+            if (-not $sum.Count) { $refused.Add("IMPACT-UNFINISHED $Group.impact.txt has no SUMMARY line") }
+            elseif ($sum[-1] -match ' fail (\d+) ' -and [int]$Matches[1] -gt 0) { $refused.Add("IMPACT-RED $((@($il | Where-Object { $_ -like 'FAIL *' } | Select-Object -First 5)) -join '; ')") }
+            $passed = @($il | Where-Object { $_ -match '^PASS (\S+) exit 0 ' } | ForEach-Object { ($_ -split ' ')[1] })
+            $missing = @($rows | Where-Object { $_.kind -in $script:BuildKinds -and [string]$_.state -in @('integrated', 'done') -and (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($_.id).ps1")) -and $passed -notcontains [string]$_.id } | ForEach-Object id)
+            if ($missing.Count) { $refused.Add("IMPACT-MISSING $($missing.Count) landed row check(s) with no PASS line: $((@($missing | Select-Object -First 8)) -join ', ')") }
+        }
+    }
+    $openFixI = @($rows | Where-Object { (& $isFix $_) -and $_.state -notin @('integrated', 'done') } | Where-Object { if (& $isCarry $_ '') { $carried.Add([string]$_.id); $false } else { $true } })
+    if ($openFixI.Count) { $refused.Add("OPEN-FIX $((@($openFixI | ForEach-Object id)) -join ', ')") }
+    $gatesI = @($doc.tasks | Where-Object { [string]$_.group -eq $Group -and $_.kind -eq 'gate' -and $_.state -ne 'done' })
+    if ($gatesI.Count) { $refused.Add("GATES-OPEN $((@($gatesI | ForEach-Object id)) -join ', ')") }
+    if ($refused.Count) { foreach ($r in $refused) { "CLOSE-REFUSED $r" }; exit 1 }
+    "CLOSE-OK $Group impact $ihead$(if ($carried.Count) { " carry $carryTo $($carried -join ',')" })"
+    exit 0
+}
+
 # 2. a Tier 2 run after the last non-fix patch
-$run = @(Get-SuiteRunRecords $P $Group '2' | Where-Object { $_['status'] -eq 'done' }) | Select-Object -Last 1
+# A closed group keeps the evidence it closed on: a shared run started after its closedAt that only lists it in the
+# record's groups is never its latest run (owner ruling 2026-12-02 21:45 EST: a full run never reopens a closed group).
+$closedAt = if ($groupRow -and [string]$groupRow['state'] -eq 'closed' -and $groupRow.Contains('closedAt') -and $groupRow['closedAt']) { ConvertTo-UtcTime ([string]$groupRow['closedAt']) } else { $null }
+$run = @(Get-SuiteRunRecords $P $Group '2' | Where-Object { $_['status'] -eq 'done' -and (-not $closedAt -or (ConvertTo-UtcTime $_['startedAt']) -le $closedAt) }) | Select-Object -Last 1
 $runStart = $null; $attr = $null; $retests = @()
 # A group with no build row and no fix row (owner review gates plus its integration row, G15; kit item
 # IN-20261020234526-74b6) has nothing a suite could cover: Start-SuiteRun.ps1 and Add-SuiteRunGroup.ps1 never count a
@@ -168,7 +215,8 @@ if ($attr) {
     }
     if ($unpassed.Count) { $refused.Add("UNRETESTED $($unpassed.Count) Tier 2 failure(s) of $($run['id']) without a passing Tier 3: $((@($unpassed | Select-Object -First 5)) -join '; ')") }
 }
-$openFix = @($rows | Where-Object { (& $isFix $_) -and $_.state -notin @('integrated', 'done') })
+$ownRun = if ($run) { [string]$run['id'] } else { '' }
+$openFix = @($rows | Where-Object { (& $isFix $_) -and $_.state -notin @('integrated', 'done') } | Where-Object { if (& $isCarry $_ $ownRun) { $carried.Add([string]$_.id); $false } else { $true } })
 if ($openFix.Count) { $refused.Add("OPEN-FIX $((@($openFix | ForEach-Object id)) -join ', ')") }
 
 # 5. gates
@@ -195,5 +243,5 @@ if ($blocked.Count) {
     exit 3
 }
 if ($refused.Count) { foreach ($r in $refused) { "CLOSE-REFUSED $r" }; exit 1 }
-"CLOSE-OK $Group tier2 $(if ($run) { $run['id'] } else { 'none' }) retests $($retests.Count)$(if ($exempted.Count) { " exempt $($exempted.Count)" })"
+"CLOSE-OK $Group tier2 $(if ($run) { $run['id'] } else { 'none' }) retests $($retests.Count)$(if ($exempted.Count) { " exempt $($exempted.Count)" })$(if ($carried.Count) { " carry $carryTo $($carried -join ',')" })"
 exit 0

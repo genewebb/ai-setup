@@ -316,3 +316,19 @@ function Wait-QuietHost($P, [string] $Session = '', [switch] $Hold) {
         Start-Sleep -Milliseconds ([int]($sample * 1000))
     }
 }
+
+# The group a role works now that takes a full-run fix row whose own group cannot (owner ruling 2026-12-02 21:45 EST: a
+# full-run failure never reopens or holds a closed group). The first group in the owner-set focus order (board order
+# when focus is automatic) that is released or integrating, not frozen and not in -Exclude. Test-GroupClose.ps1 carries
+# open full-run fix rows there and Register-SuiteFailures.ps1 files a closed owner's fix there, so both pick one group.
+# Returns '' when no group qualifies.
+function Get-WorkedGroup($doc, $P, [string[]] $Exclude = @()) {
+    $frozen = Get-FrozenGroups $P
+    $focus = Get-FocusGroups $doc $P
+    $order = if ($focus.source -eq 'config') { @($focus.groups) } else { @($doc.groups | ForEach-Object { [string]$_.id }) }
+    foreach ($cg in $order) {
+        $gr = @($doc.groups | Where-Object { [string]$_.id -eq $cg }) | Select-Object -First 1
+        if ($gr -and $Exclude -notcontains [string]$cg -and [string]$gr.state -in @('released', 'integrating') -and -not $frozen.Contains([string]$cg)) { return [string]$cg }
+    }
+    ''
+}

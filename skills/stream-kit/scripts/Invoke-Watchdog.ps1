@@ -668,6 +668,26 @@ if ($scratchRepo -and (Test-Path -LiteralPath $scratchRepo)) {
 $junk = @(& git -C $Repo ls-files --others --exclude-standard --directory 2>$null | Where-Object { $_ -and $_ -notmatch '/' })
 if ($junk.Count) { $notes.Add("JUNK untracked file(s) in the repo root: $($junk -join ', ') - a log belongs under .streams" + [char]92 + "logs" + [char]92 + ", never in the tree") }
 
-foreach ($a in $acts) { Add-Decision $P $Session "watchdog: $a" }
+# A KEPT tree whose cause has not changed is logged once, not on every tick: an in-place row's tree wrote the same
+# line to decisions.md every 7 minutes (kit item IN-20261203043046-7387). The subject is the text before the first
+# ': ' (a drive colon has no space after it); a line is skipped only when the newest logged KEPT line for that subject
+# is the same text, so a changed cause, or a cause that comes back after another, is logged again.
+$keptLast = @{}
+if (@($acts | Where-Object { $_ -like 'KEPT *' }).Count -and (Test-Path -LiteralPath $P.Decisions)) {
+    foreach ($ln in [IO.File]::ReadLines($P.Decisions)) {
+        $k = $ln.IndexOf('] watchdog: KEPT ', [StringComparison]::Ordinal)
+        if ($k -lt 0) { continue }
+        $txt = $ln.Substring($k + 12)
+        $cut = $txt.IndexOf(': ', [StringComparison]::Ordinal)
+        if ($cut -gt 0) { $keptLast[$txt.Substring(0, $cut)] = $txt }
+    }
+}
+foreach ($a in $acts) {
+    if ($a -like 'KEPT *') {
+        $cut = $a.IndexOf(': ', [StringComparison]::Ordinal)
+        if ($cut -gt 0 -and $keptLast[$a.Substring(0, $cut)] -ceq $a) { continue }
+    }
+    Add-Decision $P $Session "watchdog: $a"
+}
 if ($acts.Count) { $acts } else { 'QUIET' }
 foreach ($n in $notes) { $n }

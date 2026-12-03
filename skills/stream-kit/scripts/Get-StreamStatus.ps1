@@ -620,9 +620,12 @@ foreach ($r in @('author', 'build', 'integrate')) {
     # is idle, never quiet, because its runner polls without writing (kit item IN-20261004202801-5449).
     $units = $activity.units
     $isUnit = { param($s) $units -and $units.ContainsKey($s) }
-    $nWork = @($ids | Where-Object { $sessClaim.ContainsKey($_) -or ((& $isUnit $_) -and $units[$_].running) }).Count
+    # working counts only claim holders, so it equals the role's task tile (building, ticketing) at the same instant
+    # (owner 2026-12-03 11:23 EST: "The two should match"); a unit in flight with no claim yet or any more is between.
+    $nWork = @($ids | Where-Object { $sessClaim.ContainsKey($_) }).Count
+    $nBetween = @($ids | Where-Object { -not $sessClaim.ContainsKey($_) -and (& $isUnit $_) -and $units[$_].running }).Count
     $quietIds = @($ids | Where-Object { -not $sessClaim.ContainsKey($_) -and -not (& $isUnit $_) -and (Age $sessLast[$_]) -gt $QuietMinutes })
-    $sessions[$r] = [ordered]@{ live = $ids.Count; claimed = @($ids | Where-Object { $sessClaim.ContainsKey($_) }).Count; working = $nWork; idle = $ids.Count - $nWork - $quietIds.Count; quiet = $quietIds.Count; limitMinutes = $limit
+    $sessions[$r] = [ordered]@{ live = $ids.Count; claimed = $nWork; working = $nWork; between = $nBetween; idle = $ids.Count - $nWork - $nBetween - $quietIds.Count; quiet = $quietIds.Count; limitMinutes = $limit
         quietIds = $quietIds
         list = @($ids | ForEach-Object { [ordered]@{ session = $_; ageMinutes = Age $sessLast[$_]; task = $sessClaim[$_] } }) }
 }
@@ -639,6 +642,12 @@ if ($activity.units) {
         $uw = $activity.units[$us]; if (-not $uw['ownerWait']) { continue }
         $utask = if ($sessClaim.ContainsKey($us)) { [string]$sessClaim[$us] } else { '-' }
         $flags.Insert(0, "OWNER-WAIT $us $utask $(Age $uw.ownerWait) min$(if ($uw['tab']) { " (tab $($uw['tab']))" }): runner unit waits on an owner permission prompt - answer or restart that tab: $(([string]$uw.ownerWhat).Substring(0, [Math]::Min(140, ([string]$uw.ownerWhat).Length)))")
+    }
+    # A runner loads its scripts once per process, so a published fix never reaches it until it is restarted (kit item
+    # IN-20261129031230-25f8: six build runners kept running a fixed bug).
+    foreach ($us in @($activity.units.Keys | Sort-Object)) {
+        $uw = $activity.units[$us]; if (-not $uw['staleCode']) { continue }
+        $flags.Add("STALE-CODE $($uw['runner']) pid $($uw['pid'])$(if ($uw['tab']) { " (tab $($uw['tab']))" }) since $(Age $uw.staleCode) min: runner scripts changed after it started - restart that tab to load the published code")
     }
 }
 # A row an author already holds is not waiting for one, so ticketing rows come out of the author demand. Without that
@@ -926,15 +935,22 @@ if ($depReview.Count) { $flags.Add("DEP-REVIEW: $($depReview.Count) root(s) hold
 # the maximum is taken, never a sum of independent dates. A group with no date leaves the board date open, and the
 # count of those is carried so the page can say so rather than quietly report the max of the groups that have one.
 # The board rate is the FOCUS rate: summing every group's own rate added the frozen groups' noise to it.
-$gPred = @($groups | Where-Object { $null -ne $_.forecast.predictedMinutes })
-$gNoPred = @($groups | Where-Object { $null -eq $_.forecast.predictedMinutes })
+# CURRENT RELEASE ONLY (owner ruling 2026-12-01 22:25 EST): the board date ("all done") counts only the groups of the
+# release being worked on. A group whose name starts "v<N>:" with N >= 2 belongs to a later release (the page draws it
+# under its own vN separator) and is left out of the date, the remaining minutes and the undated list. Closed groups
+# carry no remaining work either way.
+$relGroups = @($groups | Where-Object { -not ([string]$_.name -match '^v(\d+)\s*:' -and [int]$Matches[1] -ge 2) })
+$gPred = @($relGroups | Where-Object { $null -ne $_.forecast.predictedMinutes })
+$gNoPred = @($relGroups | Where-Object { $null -eq $_.forecast.predictedMinutes })
 $boardMinutes = if ($gPred.Count) { [int](($gPred | ForEach-Object { $_.forecast.predictedMinutes } | Measure-Object -Maximum).Maximum) } else { $null }
 $boardForecast = [ordered]@{
     predictedMinutes = $boardMinutes
     predictedAt = if ($null -ne $boardMinutes) { $now.AddMinutes($boardMinutes).ToString('yyyy-MM-ddTHH:mm:ssZ') } else { $null }
     drivenBy = if ($gPred.Count) { @($gPred | Sort-Object { $_.forecast.predictedMinutes } -Descending)[0].id } else { $null }
     groupsWithoutDate = @($gNoPred | ForEach-Object { $_.id })
-    remainingMinutes = [int](($groups | ForEach-Object { $_.forecast.remainingMinutes } | Measure-Object -Sum).Sum)
+    remainingMinutes = [int](($relGroups | ForEach-Object { $_.forecast.remainingMinutes } | Measure-Object -Sum).Sum)
+    releaseOnly = $true
+    laterReleaseGroups = @($groups | Where-Object { $relGroups -notcontains $_ } | ForEach-Object { $_.id })
     ratePerHour = [math]::Round((($focusGroups | ForEach-Object { $_.forecast.ratePerHour } | Measure-Object -Sum).Sum), 2)
     tasksPerHour = [math]::Round($capacity, 3)
     focusGroups = @($focusIds)
@@ -1181,7 +1197,7 @@ function FinText($f) {
 }
 "groups: " + (($groups | ForEach-Object { "$($_.id) $($_.state) $(FinText $_.forecast)" }) -join ' | ') + " || board $(FinText $boardForecast)"
 # Sessions ride on the tasks line, not a line of their own: the terminal summary is six lines by contract.
-"tasks: " + (($StateBuckets | ForEach-Object { $s = $_; "$s $(@($all | Where-Object { (Bucket $_) -eq $s }).Count)" }) -join ', ') + " | sessions: " + (($sessions.Keys | ForEach-Object { "$_ $($sessions[$_].live) live ($($sessions[$_].working) working, $($sessions[$_].idle) idle$(if ($sessions[$_].quiet) { ", $($sessions[$_].quiet) quiet" })$(if ($_ -eq 'build') { ", $($claimable.count) claimable of $($claimable.ticketed) ticketed" }))" }) -join ', ') +
+"tasks: " + (($StateBuckets | ForEach-Object { $s = $_; "$s $(@($all | Where-Object { (Bucket $_) -eq $s }).Count)" }) -join ', ') + " | sessions: " + (($sessions.Keys | ForEach-Object { "$_ $($sessions[$_].live) live ($($sessions[$_].working) working$(if ($sessions[$_].between) { ", $($sessions[$_].between) between" }), $($sessions[$_].idle) idle$(if ($sessions[$_].quiet) { ", $($sessions[$_].quiet) quiet" })$(if ($_ -eq 'build') { ", $($claimable.count) claimable of $($claimable.ticketed) ticketed" }))" }) -join ', ') +
     $(if ($leftToPlan.known) { " | left to plan $($leftToPlan.total) of $($leftToPlan.clauses) clauses ($($leftToPlan.notInGroup) in no group)" } else { " | left to plan unknown: $($leftToPlan.reason)" })
 "owner: questions $(@($model.owner.questions).Count) ($(@($model.owner.escalations).Count) to answer, $(@($model.owner.questions).Count - @($model.owner.escalations).Count) applied defaults), prompts $(@($model.owner.prompts).Count), gates $(@($model.owner.gates).Count), worktrees $(@($model.owner.worktrees).Count)"
 "inbox: " + (($inbox.Keys | ForEach-Object { "$(($_ -replace '^stream-', '')) $($inbox[$_].open)" }) -join ', ')

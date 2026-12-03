@@ -5,12 +5,16 @@
 # failed test it finds the owning row the way stream-integrate step B.3 always did: the row on the WHOLE board whose
 # write set holds the failing test's file (lib\Suites.ps1 Find-OwnerRow); a 'grader:<task>' failure is owned by <task>.
 # Then, by the owner's group against the run's group (groups close in board order, owner ruling IN-20261001193348-5979):
-#   fix     : this group or an EARLIER one owns it. A fix task in the run's group (Add-Tasks.ps1 -Role integrate), one
+#   fix     : this group or an EARLIER one owns it. A fix task in the earliest OPEN covered group at or after the
+#             owner's, else the first open covered group; a closed or frozen group never takes one (owner ruling
+#             2026-12-02 21:45 EST). A closed owner, or a frozen one, with no open covered group goes to the first group a role works now
+#             (lib\Suites.ps1 Get-WorkedGroup, the group Test-GroupClose.ps1 carries to), else it is unowned. Add-Tasks.ps1 -Role integrate, one
 #             per file: failures that share a file are one task. Write set = that file (a grader failure: the graded
 #             row's write set); the builder widens it with Update-Task.ps1 -AddWriteSet when the fix needs a product
 #             file. It blocks this group's close until a Tier 3 retest passes it (Test-GroupClose.ps1). When the owner
 #             is itself a fix row that landed after the run started, no new task: the owner is the fix task
-#             (landedAfterRun), and its landing is what the Tier 3 retest checks.
+#             (landedAfterRun), and its landing is what the Tier 3 retest checks. Each fix row carries fullRun = <run>,
+#             so Add-Tasks.ps1 never reopens its group for it.
 #   later   : only a LATER group's row owns it. NO fix task now: the failure goes to
 #             .streams\suites\known-failures.<later group>.json and becomes a fix task at that group's activation
 #             (Activate-Group.ps1 step 2). It does not block this close.
@@ -65,8 +69,23 @@ $byId = @{}; foreach ($t in $doc.tasks) { $byId[[string]$t.id] = $t }
 # A run that counts for several groups (record 'groups', Start-SuiteRun.ps1; kit item IN-20261019130625-ee1d) files each
 # fix in the EARLIEST covered group at or after the owner's group, the first close it would otherwise slip past.
 $covered = @(Get-SuiteRunGroups $rec | Where-Object { $rank.ContainsKey($_) } | Sort-Object { $rank[$_] })
-function Get-FixGroup([string] $og) { @($covered | Where-Object { $rank[$_] -ge $rank[$og] }) | Select-Object -First 1 }
-$exemptBy = @{}; foreach ($cg in $covered) { $exemptBy[$cg] = Get-SuiteExemptions $P $cg }
+# A full-run failure never reopens a closed group (owner ruling 2026-12-02 21:45 EST): a closed covered group takes no
+# fix row. With no open covered group at or after the owner's, the first open covered group takes it.
+$closedIds = @($doc.groups | Where-Object { [string]$_.state -eq 'closed' } | ForEach-Object { [string]$_.id })
+$frozenIds = Get-FrozenGroups $P
+$openCovered = @($covered | Where-Object { $closedIds -notcontains $_ -and -not $frozenIds.Contains($_) })
+$worked = Get-WorkedGroup $doc $P
+function Get-FixGroup([string] $og) {
+    $at = @($openCovered | Where-Object { $rank[$_] -ge $rank[$og] }) | Select-Object -First 1
+    if ($at) { return $at }
+    if (@($covered | Where-Object { $rank[$_] -ge $rank[$og] }).Count -and $openCovered.Count) { return $openCovered[0] }
+    if ((Test-HeldOwner $og) -and $worked) { return $worked }
+}
+# An owner group no fix row may join: closed, or frozen while a covered group at or after it would otherwise file there.
+function Test-HeldOwner([string] $og) {
+    ($closedIds -contains $og) -or ($frozenIds.Contains($og) -and @($covered | Where-Object { $rank[$_] -ge $rank[$og] }).Count -gt 0)
+}
+$exemptBy = @{}; foreach ($cg in @(@($covered) + @($worked | Where-Object { $_ }) | Select-Object -Unique)) { $exemptBy[$cg] = Get-SuiteExemptions $P $cg }
 $runN = if ($Run -match '-(\d+)$') { $Matches[1] } else { '0' }
 # When the graded code was read: the retest's start for a sweep, else the run's.
 $runAt = try { ConvertTo-UtcTime ([string]$(if ($Retest) { $rt['startedAt'] } else { $rec['startedAt'] })) } catch { $null }
@@ -86,12 +105,13 @@ foreach ($t in @($res['tests'] | Where-Object { $_ -and $_['outcome'] -eq 'faile
     $f = [ordered]@{ test = $name; suite = [string]$t['suite']; file = $file; ownerRow = $(if ($owner) { [string]$owner.id } else { '' }); ownerGroup = $og
         disposition = ''; fixTask = ''; fixGroup = ''; flakyPromoted = [bool]$t['flakyPromoted'] }
     $fg = if ($owner -and $rank.ContainsKey($og)) { Get-FixGroup $og } else { $null }
-    if ($exempt.ContainsKey($name) -or ($fg -and $exemptBy[$fg].ContainsKey($name))) {
+    if ($exempt.ContainsKey($name) -or ($fg -and $exemptBy.ContainsKey($fg) -and $exemptBy[$fg].ContainsKey($name))) {
         $f.disposition = 'exempt'
         # The exemption may sit in the fix group's file only (a shared run, kit item IN-20261020202159-4b5e).
         $ex = if ($exempt.ContainsKey($name)) { $exempt[$name] } else { $exemptBy[$fg][$name] }
         "EXEMPT $name ($([string]$ex['reason']))"
-    } elseif (-not $owner -or -not $rank.ContainsKey($og) -or -not $rank.ContainsKey($group)) {
+    } elseif (-not $owner -or -not $rank.ContainsKey($og) -or -not $rank.ContainsKey($group) -or (-not $fg -and (Test-HeldOwner $og))) {
+        # A closed owner with no open covered group: its known failures would reopen it, so the planner places it.
         $f.disposition = 'unowned'; $unowned.Add($name)
         "UNOWNED $name$(if ($file) { " ($file)" })"
     } elseif (-not $fg) {
@@ -130,7 +150,7 @@ foreach ($slot in $fixByFile.Keys) {
     $kBy[$fg] = $k + 1
     $tests = @($e.tests)
     $fixTasks.Add([ordered]@{ id = $id; group = $fg; title = "Fix $(if ($Retest) { "Tier 3 sweep ($Retest)" } else { 'Tier 2' }) failure$(if ($tests.Count -gt 1) { 's' }) in ${key}: $(($tests | Select-Object -First 3) -join '; ')$(if ($tests.Count -gt 3) { " (+$($tests.Count - 3))" })"
-        why = $(if (@($e.why).Count) { @($e.why) } else { @('TIER2-FAILURE') }); kind = 'code'; origin = 'integration'; writeSet = @($e.writeSet); dependsOn = @()
+        why = $(if (@($e.why).Count) { @($e.why) } else { @('TIER2-FAILURE') }); kind = 'code'; origin = 'integration'; fullRun = $Run; writeSet = @($e.writeSet); dependsOn = @()
         estMinutes = 45; estBasis = 'Tier 2 failure fix, sized as a typical fix task'
         note = "$(if ($Retest) { "Tier 3 retest $Retest sweep, base run" } else { 'Tier 2 run' }) $Run at $($rec['head']): $($tests -join '; ') (owner row $($e.owner))" })
     foreach ($f in $failures) { if ($f.disposition -eq 'fix' -and $f.fixGroup -eq $fg -and $tests -contains $f.test) { $f.fixTask = $id } }
