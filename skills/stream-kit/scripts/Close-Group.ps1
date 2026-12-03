@@ -12,6 +12,8 @@
 # Then, under the tasks lock, in one write:
 #   - every integrated row of the set goes to done, and so does the integration row (ticketed or building);
 #   - a row in any other state refuses the whole close (ROW-STATE <id> <state>, exit 2, nothing written);
+#   - each row CLOSE-OK names as 'carry <G> <ids>' (an open full-run fix row) keeps its state and moves to group <G>,
+#     printed CARRIED <id> <from> -> <G>;
 #   - the group goes to closed (closedAt set).
 # Then the close is logged in decisions.md and each row's recorded worktree that still exists gets a 'ready to remove'
 # line in owner\worktrees.md (the owner validates removal; nothing here removes a tree).
@@ -37,6 +39,7 @@ $doc0 = Read-Tasks $P
 $g0 = @($doc0.groups | Where-Object { [string]$_.id -eq $Group }) | Select-Object -First 1
 if (-not $g0) { "UNKNOWN-GROUP $Group"; exit 2 }
 $repair = ([string]$g0.state -eq 'closed')
+$carryTo = ''; $carryIds = @()
 if (-not $repair) {
     $chk = @(& "$PSScriptRoot\Test-GroupClose.ps1" -Repo $Repo -Group $Group -Session $Session -DryRun -Impact:$Impact)
     $chkx = $LASTEXITCODE
@@ -45,6 +48,10 @@ if (-not $repair) {
         "NOT-CLOSED $Group : Test-GroupClose did not answer CLOSE-OK, nothing written"
         exit 1
     }
+    # CLOSE-OK names the open full-run fix rows it did not count (carry <G> <ids>): they move to that group with their
+    # state kept, never to done, so the close and the close rule judge the same rows.
+    $okLine = [string](@($chk | Where-Object { "$_" -like "CLOSE-OK $Group*" })[0])
+    if ($okLine -match ' carry (\S+) (\S+)$') { $carryTo = $Matches[1]; $carryIds = @($Matches[2] -split ',') }
     # The integration row's own grader is part of the close. CLOSE-OK judges the suites and the rows, not the close-out
     # deliverables an integration ticket can ask for (G5.T900's per-AC evidence matrix and saved CLOSE-OK record), so
     # without this a close went through with that work undone and no script noticed (kit item IN-20261009024507-d229).
@@ -71,23 +78,24 @@ function Get-CloseRows($doc) {
     @($doc.tasks | Where-Object { [string]$_.group -eq $Group -or $set.Contains([string]$_.id) })
 }
 function Get-CloseMoves($rows) {
-    $moves = [Collections.Generic.List[object]]::new(); $bad = [Collections.Generic.List[string]]::new()
+    $moves = [Collections.Generic.List[object]]::new(); $bad = [Collections.Generic.List[string]]::new(); $carries = [Collections.Generic.List[object]]::new()
     foreach ($t in $rows) {
         $st = [string]$t.state
         if ($st -eq 'done') { continue }
         if ($st -eq 'integrated') { $moves.Add($t); continue }
+        if (-not $repair -and $carryIds -contains [string]$t.id) { $carries.Add($t); continue }
         if (-not $repair -and $t.kind -eq 'integration' -and $st -in @('ticketed', 'building')) { $moves.Add($t); continue }
         $bad.Add("$($t.id) $st")
     }
-    @{ moves = $moves; bad = $bad }
+    @{ moves = $moves; bad = $bad; carries = $carries }
 }
 
-$moved = @(); $bad = @(); $trees = @()
+$moved = @(); $bad = @(); $trees = @(); $carriedIds = @()
 if ($DryRun) {
     $plan = Get-CloseMoves (Get-CloseRows $doc0)
-    $moved = @($plan.moves | ForEach-Object { [string]$_.id }); $bad = @($plan.bad)
+    $moved = @($plan.moves | ForEach-Object { [string]$_.id }); $bad = @($plan.bad); $carriedIds = @($plan.carries | ForEach-Object { [string]$_.id })
 } else {
-    $res = @{ moved = @(); bad = @(); trees = @() }
+    $res = @{ moved = @(); bad = @(); trees = @(); carried = @() }
     [void](Invoke-TasksLocked $P $Session {
         param($d)
         $g = @($d.groups | Where-Object { [string]$_.id -eq $Group }) | Select-Object -First 1
@@ -100,14 +108,19 @@ if ($DryRun) {
             $res.moved += [string]$t.id
             if ($t.ContainsKey('base') -and $t.base -and $t.base.worktree -and (Test-Path -LiteralPath ([string]$t.base.worktree))) { $res.trees += , @([string]$t.id, [string]$t.base.worktree) }
         }
-        if (-not $repair) { $g.state = 'closed'; $g['closedAt'] = (Get-Now) }
+        foreach ($t in $plan.carries) {
+            $t['group'] = $carryTo
+            Add-History $t $Session ([string]$t.state) "carried from $Group to $carryTo at its close: a full-run failure never holds a close (owner ruling 2026-12-02 21:45 EST)"
+            $res.carried += [string]$t.id
+        }        if (-not $repair) { $g.state = 'closed'; $g['closedAt'] = (Get-Now) }
         if ($repair -and -not $res.moved.Count) { return $null }   # a repair with nothing to move writes nothing
         $d
     })
-    $moved = @($res.moved); $bad = @($res.bad); $trees = @($res.trees)
+    $moved = @($res.moved); $bad = @($res.bad); $trees = @($res.trees); $carriedIds = @($res.carried)
 }
 
 $moved | ForEach-Object { "DONE $_" }
+$carriedIds | ForEach-Object { "CARRIED $_ $Group -> $carryTo" }
 if ($bad.Count) {
     $tag = if ($repair) { 'ANOMALY' } else { 'ROW-STATE' }
     $bad | ForEach-Object { "$tag $_" }
@@ -123,7 +136,7 @@ if ($repair) {
     if (-not $moved.Count) { "NOTHING $Group : already closed and every row is done"; if ($bad.Count) { exit 2 }; exit 0 }
     Add-Decision $P $Session "GROUP $Group REPAIRED by Close-Group.ps1: $($moved.Count) row(s) of the closed group moved integrated -> done ($($moved -join ', '))$offNote"
 } else {
-    Add-Decision $P $Session "GROUP $Group CLOSED by Close-Group.ps1 on CLOSE-OK$(if ($Impact) { ' (impact close, owner ruling 2026-12-02 21:30 EST)' }): $($moved.Count) row(s) moved to done$offNote"
+    Add-Decision $P $Session "GROUP $Group CLOSED by Close-Group.ps1 on CLOSE-OK$(if ($Impact) { ' (impact close, owner ruling 2026-12-02 21:30 EST)' }): $($moved.Count) row(s) moved to done$offNote$(if ($carriedIds.Count) { "; carried to ${carryTo}: $($carriedIds -join ', ')" })"
 }
 foreach ($tr in $trees) { Add-LineTo $P.Worktrees ("- {0} | {1} | {2} | ready to remove (group {3} closed; the owner validates removal)" -f $tr[0], $tr[1], (Get-Now), $Group) }
 "$(if ($repair) { 'REPAIRED' } else { 'CLOSED' }) $Group rows $($moved.Count)$offNote"

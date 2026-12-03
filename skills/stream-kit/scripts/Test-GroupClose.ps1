@@ -4,7 +4,7 @@
 # -Group defaults to the focus group. The group set is lib\Activation.ps1 Get-GroupSet (rows whose EFFECTIVE group is
 # <G>). A group may close when ALL of these hold:
 #   1. every non-fix (origin not integration) code/docs/mockup row of the set is integrated or done;
-#   2. the latest finished Tier 2 run of <G> started AFTER the last of those rows integrated, and is attributed
+#   2. the latest finished Tier 2 run of <G> (for a closed <G>, the latest started by its closedAt) started AFTER the last of those rows integrated, and is attributed
 #      (Register-SuiteFailures.ps1 wrote its attribution). A group with no build row and no fix row (gates and its
 #      integration row only) needs no Tier 2 run: with none it skips rules 2-4 and prints CLOSE-OK <G> tier2 none;
 #   3. every row of the set integrated after that run started is a fix row (origin integration) and a Tier 3 retest of
@@ -41,7 +41,10 @@
 # reason, by, at } and prints EXEMPTED-PENDING <G> <test> (exit 0); a match takes the normal path. A value shaped like
 # a row id (<G>.R<n>F.., <G>.KF.., <G>.T..) is REFUSED (exit 2): a pending exemption needs the exact test name.
 # Prints CLOSE-OK <G> ... (exit 0), one CLOSE-REFUSED <reason> line per unmet rule (exit 1), or
-# CLOSE-BLOCKED <G> <test> lines (exit 3). Closing itself (rows done, group closed) is Close-Group.ps1 (stream-integrate step C).
+# CLOSE-BLOCKED <G> <test> lines (exit 3).
+# An open fix row a Tier 2 run filed (fullRun) that is not this close's own evidence run does not refuse OPEN-FIX while a
+# group a role works now (released or integrating, not frozen, in an owner-set focus) can take it: CLOSE-OK then ends
+# 'carry <G> <ids>' and Close-Group.ps1 moves those rows there (owner ruling 2026-12-02 21:45 EST). Closing itself (rows done, group closed) is Close-Group.ps1 (stream-integrate step C).
 param(
     [Parameter(Mandatory)] [string] $Repo,
     [string] $Group = '',
@@ -113,7 +116,13 @@ if ($Exempt) {
 }
 $isFix = { param($t) $t.Contains('origin') -and [string]$t['origin'] -eq 'integration' -and $t.kind -ne 'integration' }
 $refused = [Collections.Generic.List[string]]::new()
-
+# Owner ruling 2026-12-02 21:45 EST: a full-run failure is its own item and never holds a close. An open fix row a
+# Tier 2 run filed (fullRun) that is not this close's own evidence is carried to the first group a role works now
+# (released or integrating, not frozen, in an owner-set focus), and CLOSE-OK names it (carry <G> <ids>) so
+# Close-Group.ps1 moves exactly those rows. With no such group the row still refuses as OPEN-FIX.
+$carryTo = Get-WorkedGroup $doc $P @($Group)
+$carried = [Collections.Generic.List[string]]::new()
+$isCarry = { param($t, $ownRun) $carryTo -and $t.Contains('fullRun') -and [string]$t['fullRun'] -and [string]$t['fullRun'] -ne $ownRun }
 # 1. non-fix rows landed
 $work = @($rows | Where-Object { $_.kind -in $script:BuildKinds -and -not (& $isFix $_) })
 $open = @($work | Where-Object { $_.state -notin @('integrated', 'done') })
@@ -142,17 +151,20 @@ if ($Impact) {
             if ($missing.Count) { $refused.Add("IMPACT-MISSING $($missing.Count) landed row check(s) with no PASS line: $((@($missing | Select-Object -First 8)) -join ', ')") }
         }
     }
-    $openFixI = @($rows | Where-Object { (& $isFix $_) -and $_.state -notin @('integrated', 'done') })
+    $openFixI = @($rows | Where-Object { (& $isFix $_) -and $_.state -notin @('integrated', 'done') } | Where-Object { if (& $isCarry $_ '') { $carried.Add([string]$_.id); $false } else { $true } })
     if ($openFixI.Count) { $refused.Add("OPEN-FIX $((@($openFixI | ForEach-Object id)) -join ', ')") }
     $gatesI = @($doc.tasks | Where-Object { [string]$_.group -eq $Group -and $_.kind -eq 'gate' -and $_.state -ne 'done' })
     if ($gatesI.Count) { $refused.Add("GATES-OPEN $((@($gatesI | ForEach-Object id)) -join ', ')") }
     if ($refused.Count) { foreach ($r in $refused) { "CLOSE-REFUSED $r" }; exit 1 }
-    "CLOSE-OK $Group impact $ihead"
+    "CLOSE-OK $Group impact $ihead$(if ($carried.Count) { " carry $carryTo $($carried -join ',')" })"
     exit 0
 }
 
 # 2. a Tier 2 run after the last non-fix patch
-$run = @(Get-SuiteRunRecords $P $Group '2' | Where-Object { $_['status'] -eq 'done' }) | Select-Object -Last 1
+# A closed group keeps the evidence it closed on: a shared run started after its closedAt that only lists it in the
+# record's groups is never its latest run (owner ruling 2026-12-02 21:45 EST: a full run never reopens a closed group).
+$closedAt = if ($groupRow -and [string]$groupRow['state'] -eq 'closed' -and $groupRow.Contains('closedAt') -and $groupRow['closedAt']) { ConvertTo-UtcTime ([string]$groupRow['closedAt']) } else { $null }
+$run = @(Get-SuiteRunRecords $P $Group '2' | Where-Object { $_['status'] -eq 'done' -and (-not $closedAt -or (ConvertTo-UtcTime $_['startedAt']) -le $closedAt) }) | Select-Object -Last 1
 $runStart = $null; $attr = $null; $retests = @()
 # A group with no build row and no fix row (owner review gates plus its integration row, G15; kit item
 # IN-20261020234526-74b6) has nothing a suite could cover: Start-SuiteRun.ps1 and Add-SuiteRunGroup.ps1 never count a
@@ -203,7 +215,8 @@ if ($attr) {
     }
     if ($unpassed.Count) { $refused.Add("UNRETESTED $($unpassed.Count) Tier 2 failure(s) of $($run['id']) without a passing Tier 3: $((@($unpassed | Select-Object -First 5)) -join '; ')") }
 }
-$openFix = @($rows | Where-Object { (& $isFix $_) -and $_.state -notin @('integrated', 'done') })
+$ownRun = if ($run) { [string]$run['id'] } else { '' }
+$openFix = @($rows | Where-Object { (& $isFix $_) -and $_.state -notin @('integrated', 'done') } | Where-Object { if (& $isCarry $_ $ownRun) { $carried.Add([string]$_.id); $false } else { $true } })
 if ($openFix.Count) { $refused.Add("OPEN-FIX $((@($openFix | ForEach-Object id)) -join ', ')") }
 
 # 5. gates
@@ -230,5 +243,5 @@ if ($blocked.Count) {
     exit 3
 }
 if ($refused.Count) { foreach ($r in $refused) { "CLOSE-REFUSED $r" }; exit 1 }
-"CLOSE-OK $Group tier2 $(if ($run) { $run['id'] } else { 'none' }) retests $($retests.Count)$(if ($exempted.Count) { " exempt $($exempted.Count)" })"
+"CLOSE-OK $Group tier2 $(if ($run) { $run['id'] } else { 'none' }) retests $($retests.Count)$(if ($exempted.Count) { " exempt $($exempted.Count)" })$(if ($carried.Count) { " carry $carryTo $($carried -join ',')" })"
 exit 0

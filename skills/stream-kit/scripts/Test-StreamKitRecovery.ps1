@@ -272,6 +272,18 @@ try {
     Case 'fix on an integrated task is its own task, chained after it' ($f1 -and $f1.state -eq 'planned' -and @($f1.dependsOn) -contains 'G1.D' -and ($x -join ' ') -match 'CHAINED G1.F1 after G1.D') ($x -join ' / ')
     Case 'done integration task reopened' ((T $r3 'G1.T9').state -eq 'ticketed' -and ($x -join ' ') -match 'REOPENED G1.T9')
     Case 'closed group reopened to integrating' (((J $r3).groups | Where-Object { $_.id -eq 'G1' }).state -eq 'integrating')
+    # A fix filed from a suite run (fullRun) never reopens a closed group or its done integration task (owner ruling
+    # 2026-12-02 21:45 EST, kit item IN-20261203073314-2d2e); the gate-fail fix above still does.
+    $r3f = New-Repo 'r3f' @{ 'G1.D' = (ContentGrader 'G1.D' 'done') }; $repos += $r3f
+    $d = J $r3f
+    ($d.tasks | Where-Object { $_.id -eq 'G1.D' }).state = 'integrated'
+    $d.tasks = @($d.tasks) + @([ordered]@{ id = 'G1.T9'; group = 'G1'; title = 'suites'; why = @('AC-1'); kind = 'integration'; writeSet = @(); dependsOn = @('G1.D'); estMinutes = 5; state = 'done'; claim = $null; artifacts = @{}; history = @() })
+    ($d.groups | Where-Object { $_.id -eq 'G1' }).state = 'closed'
+    $d | ConvertTo-Json -Depth 50 | Set-Content (Join-Path $r3f '.streams\tasks.json')
+    $fxr = Join-Path $Scratch 'runfix.json'
+    @{ tasks = @(@{ id = 'G1.R1F1'; group = 'G1'; title = 'run fail'; why = @('TIER2-FAILURE'); kind = 'code'; origin = 'integration'; fullRun = 'run-G1-1'; writeSet = @('G1.D.txt'); estMinutes = 5 }) } | ConvertTo-Json -Depth 10 | Set-Content $fxr
+    $xr = & "$S\Add-Tasks.ps1" -Repo $r3f -Role integrate -Session integ-1 -File $fxr
+    Case 'a suite-run fix (fullRun) reopens neither the closed group nor its done integration task' ((T $r3f 'G1.R1F1') -and (T $r3f 'G1.T9').state -eq 'done' -and (((J $r3f).groups | Where-Object { $_.id -eq 'G1' }).state -eq 'closed') -and ($xr -join ' ') -notmatch 'REOPENED') ($xr -join ' / ')
 
     # ---- 8. portability lint
     $callee = Join-Path $Scratch 'callee.ps1'
@@ -4177,6 +4189,41 @@ if ($res -match 'Failed') { exit 1 } else { exit 0 }
     $srkr96 = @((Get-Content -Raw (Join-Path $sr96 '.streams\tasks.json') | ConvertFrom-Json).tasks | Where-Object { $_.id -like 'S3.KF*' } | ForEach-Object { [string]$_.id })
     $srkt96 = if ($srkx96) { [string]@($srkx96.failures)[0].fixTask } else { '' }
     Case '96 a later group already active gets its known failures'' fix rows at attribution' ($srkr96.Count -eq 1 -and $srkr96[0] -eq 'S3.KF1' -and @($srkf96 | Where-Object { -not $_.fixTask }).Count -eq 0 -and $srkt96 -eq 'S3.KF1' -and $srko96 -match 'KNOWN-FAILURES S3 fixes 2' -and $srko96 -match 'JOINED S3\.KF2 into S3\.KF1') "$srko96 :: rows $($srkr96 -join ',') :: kf $($srkf96 | ConvertTo-Json -Compress)"
+    # A full-run failure never reopens a closed covered group (owner ruling 2026-12-02 21:45 EST, kit item
+    # IN-20261203072626-b36c): C1's failure goes to the open C2, C3's (no open covered group at or after it) to C2 too,
+    # and C4's (a closed owner outside the run's groups) goes to C2, the group a role works now (Get-WorkedGroup), never
+    # to a known failure of a closed group. With C2 frozen no group takes them: every one is unowned.
+    $cl96 = Join-Path $Scratch 'closedrun96'; New-Item -ItemType Directory -Path (Join-Path $cl96 'tests') -Force | Out-Null; $repos += $cl96
+    git -C $cl96 init -q -b main; git -C $cl96 config user.email t@t; git -C $cl96 config user.name t; Grant-GitPolicy $cl96
+    Set-Content (Join-Path $cl96 'tests\A.cs') 'a'; git -C $cl96 add -A; git -C $cl96 commit -q -m base
+    & "$S\Init-Streams.ps1" -Repo $cl96 | Out-Null
+    @{ groups = @(@{ id = 'C1'; name = 'c1'; state = 'closed'; origin = 'plan'; closedAt = '2026-12-01T06:00:00Z' }, @{ id = 'C2'; name = 'c2'; state = 'integrating'; origin = 'plan' }, @{ id = 'C3'; name = 'c3'; state = 'closed'; origin = 'plan' }, @{ id = 'C4'; name = 'c4'; state = 'closed'; origin = 'plan' })
+        tasks = @((& $Tt 'C1.A' 'C1' 'done' 'tests/A.cs'), (& $Tt 'C1.I' 'C1' 'done' @() 'integration'), (& $Tt 'C2.B' 'C2' 'integrated' 'tests/B.cs'),
+            (& $Tt 'C2.I' 'C2' 'ticketed' @() 'integration'), (& $Tt 'C3.C' 'C3' 'done' 'tests/C.cs'), (& $Tt 'C3.I' 'C3' 'done' @() 'integration'), (& $Tt 'C4.D' 'C4' 'done' 'tests/D.cs'), (& $Tt 'C4.I' 'C4' 'done' @() 'integration')) } | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $cl96 '.streams\tasks.json') -Encoding utf8
+    $cld96 = Join-Path $cl96 '.streams\suites\runs'; New-Item -ItemType Directory -Path $cld96 -Force | Out-Null
+    @{ id = 'run-C2-1'; tier = '2'; group = 'C2'; groups = @('C2', 'C1', 'C3'); reason = 'nightly'; startedAt = '2026-12-02T06:00:00Z'; status = 'done'; head = 'abc' } | ConvertTo-Json | Set-Content (Join-Path $cld96 'run-C2-1.json') -Encoding utf8
+    @{ tests = @((& $srt96 'NS.A.T' 'tests/A.cs'), (& $srt96 'NS.C.T' 'tests/C.cs'), (& $srt96 'NS.D.T' 'tests/D.cs')) } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $cld96 'run-C2-1.results.json') -Encoding utf8
+    $clz96 = "$cl96-frozen"; Copy-Item -Recurse $cl96 $clz96; $repos += $clz96
+    $clo96 = @(& "$S\Register-SuiteFailures.ps1" -Repo $cl96 -Session integ-t -Run run-C2-1 2>&1) -join ' | '
+    $clx96 = Get-Content -Raw (Join-Path $cld96 'run-C2-1.attribution.json') -ErrorAction SilentlyContinue | ConvertFrom-Json
+    $clf96 = @{}; foreach ($x in @($clx96.failures)) { $clf96[$x.test] = "$($x.disposition)/$($x.fixGroup)" }
+    $cldoc96 = Get-Content -Raw (Join-Path $cl96 '.streams\tasks.json') | ConvertFrom-Json
+    $clg96 = @{}; foreach ($g in $cldoc96.groups) { $clg96[$g.id] = $g.state }
+    $clr96 = @((Get-Content -Raw (Join-Path $cl96 '.streams\tasks.json') | ConvertFrom-Json -AsHashtable).tasks)
+    Case '96 a shared run files no fix in a closed covered group and reopens none' ($clf96['NS.A.T'] -eq 'fix/C2' -and $clf96['NS.C.T'] -eq 'fix/C2' -and $clg96['C1'] -eq 'closed' -and $clg96['C3'] -eq 'closed' -and (T $cl96 'C1.I').state -eq 'done' -and (T $cl96 'C3.I').state -eq 'done' -and $clf96['NS.D.T'] -eq 'fix/C2' -and $clg96['C4'] -eq 'closed' -and (T $cl96 'C4.I').state -eq 'done' -and -not (Test-Path (Join-Path $cl96 '.streams\suites\known-failures.C4.json')) -and $clo96 -notmatch 'REOPENED' -and @($clr96 | Where-Object { $_['group'] -eq 'C2' -and $_['origin'] -eq 'integration' }).Count -ge 1 -and -not @($clr96 | Where-Object { $_['group'] -eq 'C2' -and $_['origin'] -eq 'integration' -and -not $_['fullRun'] }).Count) "$clo96 :: $($clf96 | ConvertTo-Json -Compress) :: $($clg96 | ConvertTo-Json -Compress)"
+    @{ focus = @{ frozen = @('C2') } } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $clz96 '.streams\config.json') -Encoding utf8
+    @{ tests = @((& $srt96 'NS.A.T' 'tests/A.cs'), (& $srt96 'NS.B.T' 'tests/B.cs'), (& $srt96 'NS.C.T' 'tests/C.cs'), (& $srt96 'NS.D.T' 'tests/D.cs')) } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $clz96 '.streams\suites\runs\run-C2-1.results.json') -Encoding utf8
+    $clzo96 = @(& "$S\Register-SuiteFailures.ps1" -Repo $clz96 -Session integ-t -Run run-C2-1 2>&1) -join ' | '
+    $clzx96 = Get-Content -Raw (Join-Path $clz96 '.streams\suites\runs\run-C2-1.attribution.json') -ErrorAction SilentlyContinue | ConvertFrom-Json
+    $clzf96 = @{}; foreach ($x in @($clzx96.failures)) { $clzf96[$x.test] = "$($x.disposition)/$($x.fixGroup)" }
+    $clzr96 = @((Get-Content -Raw (Join-Path $clz96 '.streams\tasks.json') | ConvertFrom-Json -AsHashtable).tasks)
+    Case '96 a frozen covered group takes no full-run fix row and is no carry target' ($clzf96['NS.A.T'] -eq 'unowned/' -and $clzf96['NS.C.T'] -eq 'unowned/' -and $clzf96['NS.D.T'] -eq 'unowned/' -and $clzf96['NS.B.T'] -eq 'unowned/' -and -not (Test-Path (Join-Path $clz96 '.streams\suites\known-failures.C2.json')) -and -not @($clzr96 | Where-Object { $_['origin'] -eq 'integration' -and $_['fullRun'] }).Count) "$clzo96 :: $($clzf96 | ConvertTo-Json -Compress)"
+    # A closed covered group re-closes on the run it closed on, not on the later shared run that only lists it.
+    @{ id = 'run-C1-1'; tier = '2'; group = 'C1'; groups = @('C1'); reason = 'complete'; startedAt = '2026-11-30T06:00:00Z'; status = 'done'; head = 'abc' } | ConvertTo-Json | Set-Content (Join-Path $cld96 'run-C1-1.json') -Encoding utf8
+    @{ tests = @() } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $cld96 'run-C1-1.results.json') -Encoding utf8
+    @{ run = 'run-C1-1'; failures = @() } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $cld96 'run-C1-1.attribution.json') -Encoding utf8
+    $clc96 = @(& "$S\Test-GroupClose.ps1" -Repo $cl96 -Group C1 -DryRun 2>&1) -join ' | '
+    Case '96 a closed covered group re-closes on its own pre-close run, not a later shared run' ($clc96 -match 'CLOSE-OK C1 tier2 run-C1-1\b') $clc96
     # A group every row of which an earlier group pulls forward has an EMPTY group set; its own rows still decide whether
     # a run covers it, and Add-SuiteRunGroup.ps1 counts a finished run for it (kit item IN-20261020100610-6c4b, G11).
     $at96 = Join-Path $Scratch 'attach96'; New-Item -ItemType Directory -Path $at96 -Force | Out-Null; $repos += $at96
@@ -4259,6 +4306,28 @@ if ($res -match 'Failed') { exit 1 } else { exit 0 }
     $cgOpen = @((J $tr).tasks | Where-Object { $_.group -eq 'T1' -and $_.state -ne 'done' } | ForEach-Object id)
     $cgDec = Get-Content -Raw (Join-Path $tr '.streams\decisions.md')
     Case '101 Close-Group on CLOSE-OK closes the group and moves every row of it to done, id prefix or not' ($cgx -eq 0 -and $cgt -match 'CLOSED T1 rows' -and -not $cgOpen.Count -and (@((J $tr).groups | Where-Object { $_.id -eq 'T1' }))[0].state -eq 'closed' -and $cgDec -match 'GROUP T1 CLOSED by Close-Group\.ps1 .*T0\.X') "$cgt open=$($cgOpen -join ',')"
+    # Owner ruling 2026-12-02 21:45 EST: an open fix row filed by another full run (fullRun) never holds a close; it is
+    # carried, state kept, to the first group a role works now. A fix row with no fullRun still refuses (OPEN-FIX).
+    [IO.File]::WriteAllText((Join-Path $tr '.streams\tasks.json'), $tasksKeep)
+    $d = J $tr; foreach ($g in @($d.groups | Where-Object { $_.id -ne 'T1' })) { $g.state = 'released' }
+    $d.tasks += @{ id = 'T1.RF'; group = 'T1'; title = 'full-run fix'; kind = 'code'; origin = 'integration'; fullRun = 'run-T9-9'; state = 'planned'; writeSet = @(); dependsOn = @(); history = @() }
+    $d | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $tr '.streams\tasks.json') -Encoding utf8
+    $cfr = @(& "$S\Close-Group.ps1" -Repo $tr -Session integ-t -Group T1); $cfrx = $LASTEXITCODE; $cfrt = $cfr -join ' | '
+    $rf = T $tr 'T1.RF'
+    Case '101 Close-Group carries an open full-run fix row to a worked group and closes' ($cfrx -eq 0 -and $cfrt -match 'CARRIED T1\.RF T1 -> T' -and $cfrt -match 'CLOSED T1 rows' -and [string]$rf.group -ne 'T1' -and [string]$rf.state -eq 'planned' -and (@((J $tr).groups | Where-Object { $_.id -eq 'T1' }))[0].state -eq 'closed') "$cfrt group=$($rf.group) state=$($rf.state)"
+    $cfr2 = @(& "$S\Close-Group.ps1" -Repo $tr -Session integ-t -Group T1); $cfr2t = $cfr2 -join ' | '
+    Case '101 a second Close-Group after a carry reads NOTHING' ($LASTEXITCODE -eq 0 -and $cfr2t -match 'NOTHING T1') $cfr2t
+    [IO.File]::WriteAllText((Join-Path $tr '.streams\tasks.json'), $tasksKeep)
+    $d = J $tr; foreach ($g in @($d.groups | Where-Object { $_.id -ne 'T1' })) { $g.state = 'released' }
+    $d.tasks += @{ id = 'T1.RG'; group = 'T1'; title = 'gate fix'; kind = 'code'; origin = 'integration'; state = 'planned'; writeSet = @(); dependsOn = @(); history = @() }
+    $d | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $tr '.streams\tasks.json') -Encoding utf8
+    $cfg = @(& "$S\Test-GroupClose.ps1" -Repo $tr -Group T1 -DryRun); $cfgt = $cfg -join ' | '
+    Case '101 an open fix row with no fullRun still refuses the close' ($LASTEXITCODE -eq 1 -and $cfgt -match 'OPEN-FIX T1\.RG' -and $cfgt -notmatch 'carry') $cfgt
+    $d = J $tr; foreach ($g in @($d.groups | Where-Object { $_.id -ne 'T1' })) { $g.state = 'closed' }
+    ($d.tasks | Where-Object { $_.id -eq 'T1.RG' }).fullRun = 'run-T9-9'
+    $d | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $tr '.streams\tasks.json') -Encoding utf8
+    $cfn = @(& "$S\Test-GroupClose.ps1" -Repo $tr -Group T1 -DryRun); $cfnt = $cfn -join ' | '
+    Case '101 a full-run fix row with no worked group to carry it to still refuses' ($LASTEXITCODE -eq 1 -and $cfnt -match 'OPEN-FIX T1\.RG') $cfnt
     [IO.File]::WriteAllText((Join-Path $tr '.streams\tasks.json'), $tasksKeep)
     $cgr = @(& "$S\Close-Group.ps1" -Repo $tr -Session integ-t -Group T2); $cgrx = $LASTEXITCODE
     Case '101 Close-Group refuses a group Test-GroupClose does not pass, and writes nothing' ($cgrx -eq 1 -and ($cgr -join ' ') -match 'NOT-CLOSED T2' -and (@((J $tr).groups | Where-Object { $_.id -eq 'T2' }))[0].state -ne 'closed' -and [IO.File]::ReadAllText((Join-Path $tr '.streams\tasks.json')) -eq $tasksKeep) ($cgr -join ' | ')
