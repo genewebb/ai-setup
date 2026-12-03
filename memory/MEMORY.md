@@ -35,6 +35,7 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - [Seq events also in SQL: logging.tSystemLog (Profisee DB + PROD speedmerchants)](reference_systemlog_table.md)
 
 ## Active work (newest first; full status in each file)
+- **[Admin group Super Admin after every key set (lab, install, connect, crud, matching, matching-large) 12/03: speed-merchants 4309b178 + 56bd37a8, ai-setup bug branch 3930cb6 + 046abd1](project_admin_group_in_packs_2026-12-03.md)**
 - **[Matching index skips records (stamp vs ID order): bug, fixed in matching 28abed1da 11/12, SMVM2 26.4.0 build 9201562ec lacks it; sparse NULLs are data](reference_matching_index_skip_stamp_order_bug_2026-12-02.md)**
 - **[Test server 12/01 DECIDED: no TA/CC Linux port; IaaS Windows drives testing until Speedy (v1 parity, dial v2)](project_test_server_linux_speedy_v1_2026-12-01.md)**
 - **[CorpProxMox01 lab 12/02: cclab1-5 names via host nginx, LE cert pull, Entra app + CorpProxMox01Lab secrets; pair3 rebuilt on cclab1 12/02 17:19, Entra sign-in reaches Profisee; 12/03 Entra admin + Speed_Merchants GROUP sign-in WORK (groups claim + common-admin-group-set, 3447519a); next AD group for Windows packs; lab runner = C:\Deploy\CrewChief-Lab data + deployed cli](project_lab_names_signin_cert_2026-12-02.md)**

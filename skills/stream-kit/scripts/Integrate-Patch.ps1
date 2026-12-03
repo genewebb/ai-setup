@@ -268,10 +268,16 @@ if ($batchMax -gt 1) {
     if (-not $bLock) { "RETRY $($t.id) (main tree busy: $(Get-MainTreeLockHolder $P))"; exit 0 }
     $bRows = [Collections.Generic.List[object]]::new(); $bPatch = @{}; $bOwn = @{}
     $bSeen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    # A row that turned a batch red joins no later batch while its patch is unchanged: it drains singly, so its red
+    # never sends other rows' grades back to the single drain again (3 BATCH-REDs on one row, 2026-12-03, ~30 min each).
+    $bRedFile = Join-Path $P.Root 'suites\batch-red.json'
+    $bRedMap = @{}
+    try { if (Test-Path -LiteralPath $bRedFile) { $bRedJson = Get-Content -Raw -LiteralPath $bRedFile | ConvertFrom-Json; foreach ($bRedProp in $bRedJson.PSObject.Properties) { $bRedMap[$bRedProp.Name] = [string]$bRedProp.Value } } } catch { $bRedMap = @{} }
     foreach ($c in @($ready | Where-Object { $_.kind -in @('code', 'docs', 'mockup') -and -not (Get-Field $_ 'artifacts', 'coLandWith') -and -not (Test-InPlaceWriteSet $_.writeSet) -and (Test-DepsAt $doc $_ @('integrated', 'done')) })) {
         if ($bRows.Count -ge $batchMax) { break }
         $ok = $false
         $cp = [string](Get-Field $c 'artifacts', 'patch'); if ($cp -and -not [IO.Path]::IsPathRooted($cp)) { $cp = Join-Path $Repo $cp }
+        if ($cp -and $bRedMap.ContainsKey([string]$c.id) -and (Test-Path -LiteralPath $cp -PathType Leaf) -and $bRedMap[[string]$c.id] -eq (Get-FileHash -LiteralPath $cp -Algorithm SHA256).Hash) { if (-not $bRows.Count) { break } else { continue } }
         if (((Get-Field $c 'artifacts', 'check') -or (Get-Field $c 'artifacts', 'grader')) -and $cp -and (Test-Path -LiteralPath $cp -PathType Leaf) -and -not @(Get-DependencyBaseDrift $P $doc $c | Where-Object { $_ }).Count) {
             $cps = @(Get-PatchPaths $cp | Where-Object { $_ })
             if ($cps.Count -and -not @($cps | Where-Object { $_ -match $script:AllocatorFileRx -or $_ -match $script:CompositionFileRx -or $bSeen.Contains($_) }).Count) {
@@ -367,7 +373,10 @@ if ($batchMax -gt 1) {
             $script:intentPaths = @()
             Remove-Item -LiteralPath (Join-Path $P.Root 'main-pending.json') -Force -ErrorAction SilentlyContinue
             Write-StepTime $bId 'reverse'
-            Add-Decision $P $Session "BATCH-RED $($bIds -join ',') (red: $redId); draining singly"
+            try {
+                $bRedPatch = $bPatch[$redId]
+                if ($bRedPatch -and (Test-Path -LiteralPath $bRedPatch -PathType Leaf)) { $bRedMap[$redId] = (Get-FileHash -LiteralPath $bRedPatch -Algorithm SHA256).Hash; Write-AtomicText $bRedFile ($bRedMap | ConvertTo-Json) }
+            } catch { }            Add-Decision $P $Session "BATCH-RED $($bIds -join ',') (red: $redId); draining singly"
             "BATCH-RED $($bIds -join ',') (red: $redId); draining singly"
         } else {
             $landed = [Collections.Generic.List[object]]::new()
