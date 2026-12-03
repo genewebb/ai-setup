@@ -28,7 +28,7 @@
 param(
     [Parameter(Mandatory)] [string] $Repo,
     [Parameter(Mandatory)] [string] $Session,
-    [string] $Task = '',
+    [string] $Task = '',  # one id, or a comma list of ids drained together (batch drain)
     [string] $PushRef = $(if ($null -ne $env:STREAM_PUSH_REF) { $env:STREAM_PUSH_REF } else { '<profile>' }),
     [switch] $NoCommit
 )
@@ -162,7 +162,11 @@ if (-not $NoCommit) {
 # FOCUS (2026-10-05 priority-focus-design 3.1): only rows in the focus set (lib\Streams.ps1 Get-FocusSet) are applied.
 # A built row outside it is reported NOT-FOCUS and stays built until its group's turn.
 $focusSet = Get-FocusSet $doc
-$allBuilt = @($doc.tasks | Where-Object { $_.state -eq 'built' -and ($Task -eq '' -or $_.id -eq $Task) })
+# -Task takes one id or a comma list: a list drains as the batch drain would over those rows, so a hand chain names
+# its rows in ONE call; one call per row never batches and pays a census per row (2026-12-03: 20 single grades,
+# 381 s of census each).
+$taskSet = @($Task -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$allBuilt = @($doc.tasks | Where-Object { $_.state -eq 'built' -and (-not $taskSet.Count -or $taskSet -contains [string]$_.id) })
 foreach ($nf in @($allBuilt | Where-Object { -not $focusSet.Contains([string]$_.id) })) { "NOT-FOCUS $($nf.id) (built; waits for its group $($nf.group) to become focus)" }
 # Applied in PRIORITY order (lib\Streams.ps1 Get-PriorityRankMap: the focus groups as written in config.json), board
 # order inside a group (owner ruling 2026-10-14).
@@ -375,7 +379,7 @@ if ($batchMax -gt 1) {
             Write-StepTime $bId 'reverse'
             try {
                 $bRedPatch = $bPatch[$redId]
-                if ($bRedPatch -and (Test-Path -LiteralPath $bRedPatch -PathType Leaf)) { $bRedMap[$redId] = (Get-FileHash -LiteralPath $bRedPatch -Algorithm SHA256).Hash; Write-AtomicText $bRedFile ($bRedMap | ConvertTo-Json) }
+                if ($bRedPatch -and (Test-Path -LiteralPath $bRedPatch -PathType Leaf)) { New-Item -ItemType Directory -Path (Split-Path $bRedFile) -Force | Out-Null; $bRedMap[$redId] = (Get-FileHash -LiteralPath $bRedPatch -Algorithm SHA256).Hash; Write-AtomicText $bRedFile ($bRedMap | ConvertTo-Json) }
             } catch { }            Add-Decision $P $Session "BATCH-RED $($bIds -join ',') (red: $redId); draining singly"
             "BATCH-RED $($bIds -join ',') (red: $redId); draining singly"
         } else {

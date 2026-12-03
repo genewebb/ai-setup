@@ -589,14 +589,27 @@ function Invoke-TasksLocked($P, [string] $Session, [scriptblock] $Action) {
             Start-Sleep -Milliseconds 100
         }
     }
+    # A hold over 5 s is logged with its split (read, action, write) and caller to logs\tasks-lock-hold.log: the lock is
+    # meant to be held for about the read and write (1-2 s on a 17 MB board), and 30-60 s holds blocked other writers.
+    $holdWatch = [Diagnostics.Stopwatch]::StartNew(); $tRead = 0; $tAction = 0
     try {
         $doc = Read-Tasks $P
+        $tRead = $holdWatch.Elapsed.TotalSeconds
         $out = & $Action $doc
+        $tAction = $holdWatch.Elapsed.TotalSeconds
         if ($null -ne $out) { Write-AtomicText $P.Tasks ($out | ConvertTo-Json -Depth 50) }
         $out
     } finally {
         $fs.Dispose()
         Remove-Item $P.Lock -Force -ErrorAction SilentlyContinue
+        $held = $holdWatch.Elapsed.TotalSeconds
+        if ($held -gt 5) {
+            try {
+                $callers = @(Get-PSCallStack | Select-Object -Skip 1 | Where-Object { $_.ScriptName } | Select-Object -First 3 | ForEach-Object { "$([IO.Path]::GetFileName($_.ScriptName)):$($_.ScriptLineNumber)" })
+                $line = '{0} {1} held {2:N1}s read {3:N1}s action {4:N1}s write {5:N1}s caller {6}' -f (Get-Now), $Session, $held, $tRead, ($tAction - $tRead), ($held - $tAction), ($callers -join ' < ')
+                Add-Content -LiteralPath (Join-Path $P.Logs 'tasks-lock-hold.log') -Value $line
+            } catch { }
+        }
     }
 }
 

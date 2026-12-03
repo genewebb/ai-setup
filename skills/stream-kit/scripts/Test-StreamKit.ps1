@@ -2188,6 +2188,15 @@ sys.exit(0 if ok else 1)
         $bt2States = @('B1.R1', 'B1.R2', 'B1.R3' | ForEach-Object { (T $bt2 $_).state })
         $bt2Off = ((Get-Content -Raw (Join-Path $bt2 'b.txt')).Trim() -eq 'b.txt base') -and ((Get-Content -Raw (Join-Path $bt2 'c.txt')).Trim() -eq 'c.txt base')
         Case 'BATCH: a red row reverses the batch; the first row drains singly, the others stay built' (@($bt2Out | Where-Object { $_ -like 'BATCH-RED B1.R1,B1.R2,B1.R3 (red: B1.R2)*' }).Count -eq 1 -and $bt2Out -contains 'INTEGRATED B1.R1' -and @($bt2Out | Where-Object { $_ -like 'COMMITTED B1.R1 *' }).Count -eq 1 -and ($bt2States -join ',') -eq 'integrated,built,built' -and $bt2Off -and -not @(git -C $bt2 status --porcelain -- b.txt c.txt).Count) ($bt2Out -join ' | ')
+        # A row that turned a batch red joins no later batch while its patch is unchanged: the next drain grades it alone.
+        $bt2Red = Get-Content -Raw (Join-Path $bt2 '.streams\suites\batch-red.json') -ErrorAction SilentlyContinue | ConvertFrom-Json -AsHashtable
+        $bt2Out2 = @(& "$S\Integrate-Patch.ps1" -Repo $bt2 -Session integ-bt2repo)
+        Case 'BATCH: the row that turned a batch red is recorded and drains singly next, no second BATCH-RED' ($bt2Red -and $bt2Red.ContainsKey('B1.R2') -and -not @($bt2Out2 | Where-Object { $_ -like 'BATCH-RED*' -or $_ -like 'TIMING batch-*' }).Count) (($bt2Out2 -join ' | ') + ' :: ' + ($bt2Red | ConvertTo-Json -Compress))
+        # -Task with a comma list drains those rows as a batch and leaves the others built.
+        $bt4 = New-BatchRepo 'bt4repo' @('a.txt', 'b.txt', 'c.txt')
+        $bt4Out = @(& "$S\Integrate-Patch.ps1" -Repo $bt4 -Session integ-bt4repo -Task 'B1.R1, B1.R3')
+        $bt4States = @('B1.R1', 'B1.R2', 'B1.R3' | ForEach-Object { (T $bt4 $_).state })
+        Case 'BATCH: -Task with a comma list batches those rows only' (@($bt4Out | Where-Object { $_ -like 'PUSH* BATCH B1.R1,B1.R3 *' }).Count -eq 1 -and ($bt4States -join ',') -eq 'integrated,built,integrated') ($bt4Out -join ' | ')
         $bt3 = New-BatchRepo 'bt3repo' @('a.txt', 'ids.yaml', 'src/Composition/Reg.cs', 'd.txt')
         $bt3Out = @(& "$S\Integrate-Patch.ps1" -Repo $bt3 -Session integ-bt3repo)
         $bt3States = @('B1.R1', 'B1.R2', 'B1.R3', 'B1.R4' | ForEach-Object { (T $bt3 $_).state })
