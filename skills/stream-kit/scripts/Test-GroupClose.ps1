@@ -50,7 +50,12 @@ param(
     [switch] $Unblock,
     [string] $Exempt = '',
     [string] $Reason = '',
-    [switch] $Pending
+    [switch] $Pending,
+    # Owner ruling 2026-12-02 21:30 EST: a group closes on the tests in its code path, not the full suite. With -Impact
+    # rules 2, 3, 4 (the retest part), 6 and 7 give way to rule I: .streams\logs\<G>.impact.txt (Invoke-ImpactRetest.ps1)
+    # started after the last build row of the set landed, fix rows included, ended with SUMMARY ... fail 0, and holds a
+    # PASS line for every landed build row that has a check. Rules 1, 4 (no fix row open) and 5 still hold.
+    [switch] $Impact
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Streams.ps1"
@@ -115,6 +120,36 @@ $open = @($work | Where-Object { $_.state -notin @('integrated', 'done') })
 if ($open.Count) { $refused.Add("OPEN-ROWS $($open.Count) row(s) not integrated: $((@($open | Select-Object -First 8 | ForEach-Object id)) -join ', ')") }
 $lastPatch = [datetime]::MinValue
 foreach ($t in $work) { $at = Get-IntegratedAt $t; if ($at -and $at -gt $lastPatch) { $lastPatch = $at } }
+
+if ($Impact) {
+    # I. the impact retest after the last landed build row, every row check green
+    $lastAny = [datetime]::MinValue
+    foreach ($t in @($rows | Where-Object { $_.kind -in $script:BuildKinds })) { $at = Get-IntegratedAt $t; if ($at -and $at -gt $lastAny) { $lastAny = $at } }
+    $ipath = Join-Path $Repo ".streams\logs\$Group.impact.txt"
+    $ihead = ''
+    if (-not (Test-Path -LiteralPath $ipath)) { $refused.Add("NO-IMPACT no .streams\logs\$Group.impact.txt (run Invoke-ImpactRetest.ps1 -Group $Group)") }
+    else {
+        $il = @(Get-Content -LiteralPath $ipath)
+        if ($il.Count -eq 0 -or $il[0] -notmatch "^IMPACT-RETEST $([regex]::Escape($Group)) head (\S+) dirty-files \d+ started (\S+)$") { $refused.Add("IMPACT-MALFORMED $Group.impact.txt has no IMPACT-RETEST $Group header") }
+        else {
+            $ihead = $Matches[1]; $istart = ConvertTo-UtcTime $Matches[2]
+            if ($istart -le $lastAny) { $refused.Add("IMPACT-STALE $Group.impact.txt started $($istart.ToString('yyyy-MM-ddTHH:mm:ssZ')), before the last build row landed at $($lastAny.ToString('yyyy-MM-ddTHH:mm:ssZ'))") }
+            $sum = @($il | Where-Object { $_ -match "^SUMMARY $([regex]::Escape($Group)) rows \d+ classes \d+ pass \d+ fail (\d+) " })
+            if (-not $sum.Count) { $refused.Add("IMPACT-UNFINISHED $Group.impact.txt has no SUMMARY line") }
+            elseif ($sum[-1] -match ' fail (\d+) ' -and [int]$Matches[1] -gt 0) { $refused.Add("IMPACT-RED $((@($il | Where-Object { $_ -like 'FAIL *' } | Select-Object -First 5)) -join '; ')") }
+            $passed = @($il | Where-Object { $_ -match '^PASS (\S+) exit 0 ' } | ForEach-Object { ($_ -split ' ')[1] })
+            $missing = @($rows | Where-Object { $_.kind -in $script:BuildKinds -and [string]$_.state -in @('integrated', 'done') -and (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($_.id).ps1")) -and $passed -notcontains [string]$_.id } | ForEach-Object id)
+            if ($missing.Count) { $refused.Add("IMPACT-MISSING $($missing.Count) landed row check(s) with no PASS line: $((@($missing | Select-Object -First 8)) -join ', ')") }
+        }
+    }
+    $openFixI = @($rows | Where-Object { (& $isFix $_) -and $_.state -notin @('integrated', 'done') })
+    if ($openFixI.Count) { $refused.Add("OPEN-FIX $((@($openFixI | ForEach-Object id)) -join ', ')") }
+    $gatesI = @($doc.tasks | Where-Object { [string]$_.group -eq $Group -and $_.kind -eq 'gate' -and $_.state -ne 'done' })
+    if ($gatesI.Count) { $refused.Add("GATES-OPEN $((@($gatesI | ForEach-Object id)) -join ', ')") }
+    if ($refused.Count) { foreach ($r in $refused) { "CLOSE-REFUSED $r" }; exit 1 }
+    "CLOSE-OK $Group impact $ihead"
+    exit 0
+}
 
 # 2. a Tier 2 run after the last non-fix patch
 $run = @(Get-SuiteRunRecords $P $Group '2' | Where-Object { $_['status'] -eq 'done' }) | Select-Object -Last 1

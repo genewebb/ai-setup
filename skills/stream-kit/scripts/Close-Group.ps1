@@ -22,7 +22,10 @@ param(
     [Parameter(Mandatory)] [string] $Repo,
     [Parameter(Mandatory)] [string] $Session,
     [Parameter(Mandatory)] [string] $Group,
-    [switch] $DryRun
+    [switch] $DryRun,
+    # Owner ruling 2026-12-02 21:30 EST: close on the code-path tests. Passes -Impact to Test-GroupClose.ps1 and does not
+    # run the integration row's grader, whose criteria read a Tier 2 base run the impact close does not have.
+    [switch] $Impact
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Streams.ps1"
@@ -35,7 +38,7 @@ $g0 = @($doc0.groups | Where-Object { [string]$_.id -eq $Group }) | Select-Objec
 if (-not $g0) { "UNKNOWN-GROUP $Group"; exit 2 }
 $repair = ([string]$g0.state -eq 'closed')
 if (-not $repair) {
-    $chk = @(& "$PSScriptRoot\Test-GroupClose.ps1" -Repo $Repo -Group $Group -Session $Session -DryRun)
+    $chk = @(& "$PSScriptRoot\Test-GroupClose.ps1" -Repo $Repo -Group $Group -Session $Session -DryRun -Impact:$Impact)
     $chkx = $LASTEXITCODE
     if ($chkx -ne 0 -or -not @($chk | Where-Object { "$_" -like "CLOSE-OK $Group*" }).Count) {
         $chk | ForEach-Object { "$_" }
@@ -49,6 +52,7 @@ if (-not $repair) {
     # and does not run it.
     $its = @($doc0.tasks | Where-Object { $_.kind -eq 'integration' -and [string]$_.group -eq $Group -and [string]$_.state -ne 'done' -and $_.ContainsKey('artifacts') -and $_.artifacts -and $_.artifacts.ContainsKey('grader') -and $_.artifacts['grader'] })
     foreach ($it in $its) {
+        if ($Impact) { "GRADER $($it.id) not run: impact close (owner ruling 2026-12-02 21:30 EST); evidence .streams\logs\$Group.impact.txt"; continue }
         if ($DryRun) { "GRADER $($it.id) would run (-Label close) before the close"; continue }
         $gout = @(& "$PSScriptRoot\Invoke-Grader.ps1" -Repo $Repo -Task ([string]$it.id) -Root $Repo -Label close -BeatSession $Session)
         $gx = $LASTEXITCODE
@@ -119,7 +123,7 @@ if ($repair) {
     if (-not $moved.Count) { "NOTHING $Group : already closed and every row is done"; if ($bad.Count) { exit 2 }; exit 0 }
     Add-Decision $P $Session "GROUP $Group REPAIRED by Close-Group.ps1: $($moved.Count) row(s) of the closed group moved integrated -> done ($($moved -join ', '))$offNote"
 } else {
-    Add-Decision $P $Session "GROUP $Group CLOSED by Close-Group.ps1 on CLOSE-OK: $($moved.Count) row(s) moved to done$offNote"
+    Add-Decision $P $Session "GROUP $Group CLOSED by Close-Group.ps1 on CLOSE-OK$(if ($Impact) { ' (impact close, owner ruling 2026-12-02 21:30 EST)' }): $($moved.Count) row(s) moved to done$offNote"
 }
 foreach ($tr in $trees) { Add-LineTo $P.Worktrees ("- {0} | {1} | {2} | ready to remove (group {3} closed; the owner validates removal)" -f $tr[0], $tr[1], (Get-Now), $Group) }
 "$(if ($repair) { 'REPAIRED' } else { 'CLOSED' }) $Group rows $($moved.Count)$offNote"
