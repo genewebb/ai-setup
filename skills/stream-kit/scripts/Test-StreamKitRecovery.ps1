@@ -2902,7 +2902,7 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     $k67b = @(& "$S\Start-StreamRunner.ps1" -Repo $r67 -Role kit -DryRun)
     Case 'runner: an open kit item gates a kit launch' ((($k67b -join "`n") -match '(?m)^GATE inbox 1 actionable \(IN-') -and (($k67b -join "`n") -match '(?m)^RUN /stream-kit inbox repo: ')) "$($k67b -join ' | ')"
     $s67 = @(& "$S\Start-StreamRunner.ps1" -Repo $r67 -Role status -DryRun)
-    Case 'runner: the status role is a script tick, and with no open item launches no unit' ((($s67 -join "`n") -match '(?m)^TICK every 900 s, scripts only \(no model call\): Invoke-Watchdog, Get-StreamStatus, Build-StatusPage') -and (($s67 -join "`n") -match '(?m)^IDLE no open stream-status inbox item: no unit') -and (($s67 -join "`n") -notmatch '(?m)^RUN ')) "$($s67 -join ' | ')"
+    Case 'runner: the status role is a script tick, and with no open item launches no unit' ((($s67 -join "`n") -match '(?m)^TICK every 300 s, scripts only \(no model call\): Invoke-Watchdog, Get-StreamStatus, Build-StatusPage') -and (($s67 -join "`n") -match '(?m)^IDLE no open stream-status inbox item: no unit') -and (($s67 -join "`n") -notmatch '(?m)^RUN ')) "$($s67 -join ' | ')"
     [void](& "$S\Send-InboxItem.ps1" -Repo $r67 -To stream-status -From test-67 -Kind request -Ask 'keep the claim on G1.R' -Task G1.R)
     $s67b = @(& "$S\Start-StreamRunner.ps1" -Repo $r67 -Role status -DryRun)
     Case 'runner: an open status item gates a status unit that works the inbox only' ((($s67b -join "`n") -match '(?m)^GATE inbox 1 actionable \(IN-') -and (($s67b -join "`n") -match '(?m)^RUN /stream-status inbox repo: ')) "$($s67b -join ' | ')"
