@@ -20,7 +20,10 @@ param(
     [Parameter(Mandatory)] [string] $Repo,
     [Parameter(Mandatory)] [string] $Group,
     [string] $Session = 'integrate',
-    [string[]] $Classes = @()
+    [string[]] $Classes = @(),
+    # Re-runs only the FAIL lines of the existing <G>.impact.txt (after a fix), in place, and rewrites its SUMMARY.
+    # Refused (exit 2) when main's HEAD is no longer the header's head: a moved tree needs a whole new retest.
+    [switch] $Retry
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Streams.ps1"
@@ -37,22 +40,16 @@ $dirtyCount = @(git -C $Repo status --porcelain --untracked-files=no).Count
 $logPath = Join-Path $Repo ".streams\logs\$Group.impact.txt"
 $utc = { (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
 function Write-ImpactLine([string] $Text) { Add-Content -LiteralPath $logPath -Value $Text; [Console]::WriteLine($Text) }
-Set-Content -LiteralPath $logPath -Value "IMPACT-RETEST $Group head $head dirty-files $dirtyCount started $(& $utc)"
-[Console]::WriteLine("IMPACT-RETEST $Group head $head rows $($landed.Count) classes $($Classes.Count)")
-$passCount = 0; $failCount = 0; $rowCount = 0
-foreach ($row in $landed) {
-    $checkPath = Join-Path $Repo ".streams\checks\$($row.id).ps1"
-    if (-not (Test-Path -LiteralPath $checkPath)) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
-    $rowCount++
+function Invoke-RowCheck([string] $Id) {
+    $checkPath = Join-Path $Repo ".streams\checks\$Id.ps1"
     $t0 = Get-Date
     $out = & pwsh -NoProfile -File $checkPath -Root $Repo 2>&1 | Out-String
     $code = $LASTEXITCODE
     $bad = @($out -split "`n" | Where-Object { $_ -match '^(FAIL|BUILD)' } | ForEach-Object { $_.Trim() })
-    if ($code -eq 0) { $passCount++ } else { $failCount++ }
-    Write-ImpactLine ('{0} {1} exit {2} {3:N0}s {4}' -f $(if ($code -eq 0) { 'PASS' } else { 'FAIL' }), $row.id, $code, ((Get-Date) - $t0).TotalSeconds, ($bad -join ' | ')).TrimEnd()
+    ('{0} {1} exit {2} {3:N0}s {4}' -f $(if ($code -eq 0) { 'PASS' } else { 'FAIL' }), $Id, $code, ((Get-Date) - $t0).TotalSeconds, ($bad -join ' | ')).TrimEnd()
 }
-foreach ($spec in $Classes) {
-    $leg, $cls = $spec -split ':', 2
+function Invoke-ClassCheck([string] $Spec) {
+    $leg, $cls = $Spec -split ':', 2
     $proj = Join-Path $Repo "tests\$leg\$leg.csproj"
     $resDir = Join-Path ([IO.Path]::GetTempPath()) ('impact-' + [guid]::NewGuid().ToString('N'))
     $t0 = Get-Date
@@ -61,10 +58,45 @@ foreach ($spec in $Classes) {
     $trx = Join-Path $resDir 'impact.trx'
     $passed = 0; $failed = 0
     if (Test-Path -LiteralPath $trx) { [xml]$x = Get-Content -Raw -LiteralPath $trx; $passed = [int]$x.TestRun.ResultSummary.Counters.passed; $failed = [int]$x.TestRun.ResultSummary.Counters.failed }
-    $ok = ($code -eq 0 -and $failed -eq 0 -and $passed -gt 0)
-    if ($ok) { $passCount++ } else { $failCount++ }
-    Write-ImpactLine ('{0} class {1}:{2} exit {3} {4:N0}s passed {5} failed {6}' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $leg, $cls, $code, ((Get-Date) - $t0).TotalSeconds, $passed, $failed)
     Remove-Item -LiteralPath $resDir -Recurse -Force -ErrorAction SilentlyContinue
+    $ok = ($code -eq 0 -and $failed -eq 0 -and $passed -gt 0)
+    '{0} class {1}:{2} exit {3} {4:N0}s passed {5} failed {6}' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $leg, $cls, $code, ((Get-Date) - $t0).TotalSeconds, $passed, $failed
+}
+if ($Retry) {
+    if (-not (Test-Path -LiteralPath $logPath)) { "REFUSED no $Group.impact.txt to retry"; exit 2 }
+    $lines = @(Get-Content -LiteralPath $logPath)
+    if ($lines[0] -notmatch "^IMPACT-RETEST $([regex]::Escape($Group)) head (\S+) ") { "REFUSED $Group.impact.txt has no header"; exit 2 }
+    if ($Matches[1] -ne $head) { "REFUSED main moved from $($Matches[1]) to ${head}: run a whole new impact retest"; exit 2 }
+    $lines = @($lines | Where-Object { $_ -notlike 'SUMMARY *' })
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^FAIL class (\S+) ') { $lines[$i] = (Invoke-ClassCheck $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
+        elseif ($lines[$i] -match '^FAIL (\S+) exit ') { $lines[$i] = (Invoke-RowCheck $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
+    }
+    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) (?!class )\S+ exit ' }).Count
+    $classCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) class ' }).Count
+    $passCount = @($lines | Where-Object { $_ -like 'PASS *' }).Count
+    $failCount = @($lines | Where-Object { $_ -like 'FAIL *' }).Count
+    $sum = "SUMMARY $Group rows $rowCount classes $classCount pass $passCount fail $failCount ended $(& $utc)"
+    Set-Content -LiteralPath $logPath -Value (@($lines) + $sum)
+    [Console]::WriteLine($sum)
+    Add-Decision $P $Session "IMPACT-RETEST $Group retry at head ${head}: pass $passCount fail $failCount"
+    if ($failCount) { exit 1 }
+    exit 0
+}
+Set-Content -LiteralPath $logPath -Value "IMPACT-RETEST $Group head $head dirty-files $dirtyCount started $(& $utc)"
+[Console]::WriteLine("IMPACT-RETEST $Group head $head rows $($landed.Count) classes $($Classes.Count)")
+$passCount = 0; $failCount = 0; $rowCount = 0
+foreach ($row in $landed) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
+    $rowCount++
+    $line = Invoke-RowCheck ([string]$row.id)
+    if ($line -like 'PASS *') { $passCount++ } else { $failCount++ }
+    Write-ImpactLine $line
+}
+foreach ($spec in $Classes) {
+    $line = Invoke-ClassCheck $spec
+    if ($line -like 'PASS *') { $passCount++ } else { $failCount++ }
+    Write-ImpactLine $line
 }
 Write-ImpactLine "SUMMARY $Group rows $rowCount classes $($Classes.Count) pass $passCount fail $failCount ended $(& $utc)"
 Add-Decision $P $Session "IMPACT-RETEST $Group head ${head}: $rowCount row check(s), $($Classes.Count) class(es), pass $passCount fail $failCount (owner ruling 2026-12-02 21:30 EST, code-path tests close a group)"
