@@ -23,7 +23,11 @@ param(
     [string[]] $Classes = @(),
     # Re-runs only the FAIL lines of the existing <G>.impact.txt (after a fix), in place, and rewrites its SUMMARY.
     # Refused (exit 2) when main's HEAD is no longer the header's head: a moved tree needs a whole new retest.
-    [switch] $Retry
+    [switch] $Retry,
+    # Continues a retest that stopped before its SUMMARY (a killed session): runs only the landed rows and -Classes
+    # with no line yet, then writes the SUMMARY over every line. Same HEAD rule as -Retry. FAIL lines stay; follow
+    # with -Retry for those.
+    [switch] $Resume
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Streams.ps1"
@@ -61,6 +65,35 @@ function Invoke-ClassCheck([string] $Spec) {
     Remove-Item -LiteralPath $resDir -Recurse -Force -ErrorAction SilentlyContinue
     $ok = ($code -eq 0 -and $failed -eq 0 -and $passed -gt 0)
     '{0} class {1}:{2} exit {3} {4:N0}s passed {5} failed {6}' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $leg, $cls, $code, ((Get-Date) - $t0).TotalSeconds, $passed, $failed
+}
+if ($Resume) {
+    if (-not (Test-Path -LiteralPath $logPath)) { "REFUSED no $Group.impact.txt to resume"; exit 2 }
+    $lines = @(Get-Content -LiteralPath $logPath)
+    if ($lines[0] -notmatch "^IMPACT-RETEST $([regex]::Escape($Group)) head (\S+) ") { "REFUSED $Group.impact.txt has no header"; exit 2 }
+    if ($Matches[1] -ne $head) { "REFUSED main moved from $($Matches[1]) to ${head}: run a whole new impact retest"; exit 2 }
+    $lines = @($lines | Where-Object { $_ -notlike 'SUMMARY *' })
+    Set-Content -LiteralPath $logPath -Value $lines
+    $seen = [Collections.Generic.HashSet[string]]::new()
+    foreach ($l in $lines) {
+        if ($l -match '^(?:PASS|FAIL) class (\S+) ') { $null = $seen.Add("class $($Matches[1])") }
+        elseif ($l -match '^(?:PASS|FAIL|NO-CHECK) (\S+)') { $null = $seen.Add($Matches[1]) }
+    }
+    $todo = @($landed | Where-Object { -not $seen.Contains([string]$_.id) })
+    [Console]::WriteLine("IMPACT-RESUME $Group head $head rows left $($todo.Count) of $($landed.Count)")
+    foreach ($row in $todo) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
+        Write-ImpactLine (Invoke-RowCheck ([string]$row.id))
+    }
+    foreach ($spec in $Classes) { if (-not $seen.Contains("class $spec")) { Write-ImpactLine (Invoke-ClassCheck $spec) } }
+    $lines = @(Get-Content -LiteralPath $logPath)
+    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) (?!class )\S+ exit ' }).Count
+    $classCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) class ' }).Count
+    $passCount = @($lines | Where-Object { $_ -like 'PASS *' }).Count
+    $failCount = @($lines | Where-Object { $_ -like 'FAIL *' }).Count
+    Write-ImpactLine "SUMMARY $Group rows $rowCount classes $classCount pass $passCount fail $failCount ended $(& $utc)"
+    Add-Decision $P $Session "IMPACT-RETEST $Group resumed at head ${head}: pass $passCount fail $failCount"
+    if ($failCount) { exit 1 }
+    exit 0
 }
 if ($Retry) {
     if (-not (Test-Path -LiteralPath $logPath)) { "REFUSED no $Group.impact.txt to retry"; exit 2 }
