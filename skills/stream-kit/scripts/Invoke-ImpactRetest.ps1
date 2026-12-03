@@ -27,6 +27,8 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Activation.ps1"
 $Repo = (Resolve-Path $Repo).Path
 $P = Get-StreamPaths $Repo
+# pwsh -File hands a comma list over as one string.
+$Classes = @($Classes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $doc = Read-Tasks $P
 $set = Get-GroupSet $doc $Group
 $landed = @($doc.tasks | Where-Object { ([string]$_.group -eq $Group -or $set.Contains([string]$_.id)) -and $_.kind -in $script:BuildKinds -and [string]$_.state -in @('integrated', 'done') } | Sort-Object { [string]$_.id })
