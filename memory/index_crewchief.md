@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: reference
   originSessionId: acc1f014-7b40-4f0e-b985-81edf62b4a29
-  modified: 2026-10-18T14:31:13.469Z
+  modified: 2026-12-01T22:52:15.635Z
 ---
 
 - Core: [standalone](project_crewchief_standalone.md) · [activity merge](project_crewchief_activity_merge.md) · [arch review 7/17](project_crewchief_review_2026-07-17.md) no-auth RCE open · [duplication audit](project_crewchief_duplication_audit.md) · [vs AutomationUtility](project_crewchief_vs_automationutility.md)
@@ -36,4 +36,5 @@ metadata:
 ## Moved from MEMORY.md 2026-10-31 (lines verbatim)
 
 - **[CrewChief Configure REMOVE INSTANCE 10/21 (uncommitted): operation toggle, verify pre/post; needs LIVE test; suspected exe service-name defect](project_crewchief_configure_remove_instance_2026-10-21.md)**
+- [SMVM2 Matching 1M 12/01: box is 26.4.0, pass 26R4T/26.4.0 as params; CrewChief 10.0.12 there](project_smvm2_matching_1m_26r4t_2026-12-01.md)
 - [CrewChief CLI Runner on SMVMTR1: scheduled task as corp\speedmerchants + queue.txt, '!' wrap beats ConnEx preflight; remoting CLI = ANONYMOUS LOGON](reference_crewchief_cli_runner_smvmtr1.md)
