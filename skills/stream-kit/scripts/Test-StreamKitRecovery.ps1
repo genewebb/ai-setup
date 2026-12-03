@@ -1282,6 +1282,12 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     try { $w43c = @(& "$S\Invoke-Watchdog.ps1" -Repo $r43b -Session 'status-43b') } catch { $threw43b = $_.Exception.Message }
     Case 'a tree git cannot read does not end the watchdog' (-not $threw43b) "threw: $threw43b"
     Case 'that tree is KEPT and named' ((($w43c -join ' ') -match 'KEPT G1\.A .*export threw') -and (Test-Path (Join-Path $wt43b 'G1.A.txt'))) ($w43c -join ' | ')
+    # ---- 43c. a KEPT tree whose cause has not changed is logged to decisions.md once, not on every pass (kit item
+    # IN-20261203043046-7387: an in-place row's tree re-logged the same KEPT line every 7 minutes).
+    $w43d = @(& "$S\Invoke-Watchdog.ps1" -Repo $r43b -Session 'status-43b')
+    $kept43c = @(Get-Content (Join-Path $r43b '.streams\decisions.md') | Where-Object { $_ -match 'watchdog: KEPT G1\.A ' })
+    Case 'an unchanged KEPT cause is logged once' ($kept43c.Count -eq 1) "$($kept43c.Count) KEPT lines: $($kept43c -join ' | ')"
+    Case 'the second pass still names the kept tree' (($w43d -join ' ') -match 'KEPT G1\.A ') ($w43d -join ' | ')
 
     # ---- 44. a FAILED worktree removal must be retried and must never read as QUIET. `git worktree remove --force`
     # drops the registration before the directory delete, so when the delete loses a race with an open file the next
