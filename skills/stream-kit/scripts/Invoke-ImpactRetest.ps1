@@ -14,6 +14,7 @@
 #   PASS|FAIL class <leg>:<class> exit <n> <s>s passed <n> failed <n>
 #   NO-CHECK <row id>              (a landed row with no check file: nothing of its own to run)
 #   VALID <row id> exit 0 <s>s <n> requirement file(s) validate with no ERROR   (-ValidateDocs, documents-only row)
+#   ACCEPTED <row id> exit 0 <s>s ... failing review gates accepted in <files>   (-AcceptGateFindings, see below)
 #   SUMMARY <G> rows <n> classes <n> pass <n> fail <n> ended <UTC ISO>
 # Each line is also printed. Exit 0 when nothing failed, 1 otherwise. Never run two at once on one tree: the checks
 # build the main tree.
@@ -36,7 +37,11 @@ param(
     # under docs/ or src/Web/Documentation/, or none at all) is not re-run; it gets a VALID line when `reqtools validate docs/requirements`
     # in the tree prints no ERROR for any requirement file in its write set, else a FAIL line naming those files. Its old
     # check pinned revisions later rows were meant to move. Help pages are judged by the test classes given in -Classes.
-    [switch] $ValidateDocs
+    [switch] $ValidateDocs,
+    # Owner answer 2026-12-04 12:53 EST (G31.T088, option A): a requirement file whose only validate ERROR is "every review
+    # of the current revision has a failing gate" ends passed-with-findings; its row gets an ACCEPTED line, kept apart from
+    # VALID, that names those files. Any other ERROR line still fails the row. Needs -ValidateDocs.
+    [switch] $AcceptGateFindings
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Streams.ps1"
@@ -70,6 +75,7 @@ function Invoke-RowCheck([string] $Id) {
 }
 $script:docRows = @{}
 $script:validateErrors = $null
+if ($AcceptGateFindings -and -not $ValidateDocs) { 'REFUSED -AcceptGateFindings needs -ValidateDocs'; exit 2 }
 if ($ValidateDocs) {
     foreach ($row in $landed) {
         $paths = @($row.writeSet | ForEach-Object { [string]$_ } | Where-Object { $_ -notmatch '^\.streams/' })
@@ -80,9 +86,16 @@ if ($ValidateDocs) {
 function Get-ValidateErrorFiles {
     if ($null -ne $script:validateErrors) { return $script:validateErrors }
     $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $script:gateOnly = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $out = @(& python (Join-Path $Tree 'tools\requirements\reqtools.py') validate (Join-Path $Tree 'docs\requirements') 2>&1 | ForEach-Object { [string]$_ })
     if (-not @($out | Where-Object { $_ -match '\d+ error\(s\)' }).Count) { throw "reqtools validate printed no error count: $(($out | Select-Object -Last 3) -join ' | ')" }
-    foreach ($l in $out) { if ($l -match '^ERROR (\S+?\.yaml):') { $null = $set.Add($Matches[1]) } }
+    foreach ($l in $out) {
+        if ($l -notmatch '^ERROR (\S+?\.yaml):') { continue }
+        $file = $Matches[1]
+        if ($AcceptGateFindings -and $l -match 'every review of the current revision has a failing gate') { $null = $script:gateOnly.Add($file) } else { $null = $set.Add($file) }
+    }
+    # A file with any other ERROR is a plain failure, whatever its gate lines say.
+    $script:gateOnly.ExceptWith($set)
     $script:validateErrors = $set
     $set
 }
@@ -95,6 +108,8 @@ function Invoke-RowOrValidate([string] $Id) {
     $s = ((Get-Date) - $t0).TotalSeconds
     if ($bad.Count) { return ('FAIL {0} exit 1 {1:N0}s validate ERROR in {2}' -f $Id, $s, (($bad | ForEach-Object { Split-Path $_ -Leaf }) -join ', ')) }
     if (-not $script:docRows[$Id].Count) { return 'VALID {0} exit 0 {1:N0}s writes only .streams/ planning records, no product file' -f $Id, $s }
+    $accepted = @($yaml | Where-Object { $script:gateOnly.Contains((Split-Path $_ -Leaf)) } | ForEach-Object { Split-Path $_ -Leaf })
+    if ($accepted.Count) { return ('ACCEPTED {0} exit 0 {1:N0}s {2} requirement file(s), no other ERROR; failing review gates accepted (owner 2026-12-04 12:53 EST) in {3}' -f $Id, $s, $yaml.Count, ($accepted -join ', ')) }
     'VALID {0} exit 0 {1:N0}s {2} requirement file(s) validate with no ERROR' -f $Id, $s, $yaml.Count
 }
 function Invoke-ClassCheck([string] $Spec) {
@@ -121,7 +136,7 @@ if ($Resume) {
     $seen = [Collections.Generic.HashSet[string]]::new()
     foreach ($l in $lines) {
         if ($l -match '^(?:PASS|FAIL) class (\S+) ') { $null = $seen.Add("class $($Matches[1])") }
-        elseif ($l -match '^(?:PASS|FAIL|VALID|NO-CHECK) (\S+)') { $null = $seen.Add($Matches[1]) }
+        elseif ($l -match '^(?:PASS|FAIL|VALID|ACCEPTED|NO-CHECK) (\S+)') { $null = $seen.Add($Matches[1]) }
     }
     $todo = @($landed | Where-Object { -not $seen.Contains([string]$_.id) })
     [Console]::WriteLine("IMPACT-RESUME $Group head $head rows left $($todo.Count) of $($landed.Count)")
@@ -131,9 +146,9 @@ if ($Resume) {
     }
     foreach ($spec in $Classes) { if (-not $seen.Contains("class $spec")) { Write-ImpactLine (Invoke-ClassCheck $spec) } }
     $lines = @(Get-Content -LiteralPath $logPath)
-    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID) (?!class )\S+ exit ' }).Count
+    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID|ACCEPTED) (?!class )\S+ exit ' }).Count
     $classCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) class ' }).Count
-    $passCount = @($lines | Where-Object { $_ -like 'PASS *' -or $_ -like 'VALID *' }).Count
+    $passCount = @($lines | Where-Object { $_ -like 'PASS *' -or $_ -like 'VALID *' -or $_ -like 'ACCEPTED *' }).Count
     $failCount = @($lines | Where-Object { $_ -like 'FAIL *' }).Count
     Write-ImpactLine "SUMMARY $Group rows $rowCount classes $classCount pass $passCount fail $failCount ended $(& $utc)"
     Add-Decision $P $Session "IMPACT-RETEST $Group resumed at head ${head}: pass $passCount fail $failCount"
@@ -150,9 +165,9 @@ if ($Retry) {
         if ($lines[$i] -match '^FAIL class (\S+) ') { $lines[$i] = (Invoke-ClassCheck $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
         elseif ($lines[$i] -match '^FAIL (\S+) exit ') { $lines[$i] = (Invoke-RowOrValidate $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
     }
-    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID) (?!class )\S+ exit ' }).Count
+    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID|ACCEPTED) (?!class )\S+ exit ' }).Count
     $classCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) class ' }).Count
-    $passCount = @($lines | Where-Object { $_ -like 'PASS *' -or $_ -like 'VALID *' }).Count
+    $passCount = @($lines | Where-Object { $_ -like 'PASS *' -or $_ -like 'VALID *' -or $_ -like 'ACCEPTED *' }).Count
     $failCount = @($lines | Where-Object { $_ -like 'FAIL *' }).Count
     $sum = "SUMMARY $Group rows $rowCount classes $classCount pass $passCount fail $failCount ended $(& $utc)"
     Set-Content -LiteralPath $logPath -Value (@($lines) + $sum)
@@ -168,7 +183,7 @@ foreach ($row in $landed) {
     if (-not $script:docRows.ContainsKey([string]$row.id) -and -not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
     $rowCount++
     $line = Invoke-RowOrValidate ([string]$row.id)
-    if ($line -like 'PASS *' -or $line -like 'VALID *') { $passCount++ } else { $failCount++ }
+    if ($line -like 'PASS *' -or $line -like 'VALID *' -or $line -like 'ACCEPTED *') { $passCount++ } else { $failCount++ }
     Write-ImpactLine $line
 }
 foreach ($spec in $Classes) {

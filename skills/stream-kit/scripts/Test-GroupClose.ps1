@@ -148,7 +148,7 @@ if ($Impact) {
             elseif ($sum[-1] -match ' fail (\d+) ' -and [int]$Matches[1] -gt 0) { $refused.Add("IMPACT-RED $((@($il | Where-Object { $_ -like 'FAIL *' } | Select-Object -First 5)) -join '; ')") }
             # A VALID line (Invoke-ImpactRetest -ValidateDocs, owner ruling 2026-12-04 10:57 EST) stands for a documents-only
             # row's check: the requirement files it wrote validate with no ERROR.
-            $passed = @($il | Where-Object { $_ -match '^(PASS (\S+) exit 0 |VALID (\S+) )' } | ForEach-Object { ($_ -split ' ')[1] })
+            $passed = @($il | Where-Object { $_ -match '^(PASS (\S+) exit 0 |VALID (\S+) |ACCEPTED (\S+) )' } | ForEach-Object { ($_ -split ' ')[1] })
             $missing = @($rows | Where-Object { $_.kind -in $script:BuildKinds -and [string]$_.state -in @('integrated', 'done') -and (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($_.id).ps1")) -and $passed -notcontains [string]$_.id } | ForEach-Object id)
             if ($missing.Count) { $refused.Add("IMPACT-MISSING $($missing.Count) landed row check(s) with no PASS line: $((@($missing | Select-Object -First 8)) -join ', ')") }
         }
