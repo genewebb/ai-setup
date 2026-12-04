@@ -809,6 +809,57 @@ try {
             $o = Invoke-GeneProfMenu -Group git -Reader (New-Queue @('6', '1', 'y', 'n')) 6>&1 | Out-String
             Assert-Match $o '> prof git switch -WhatIf'
         }
+        Test-Case 'git: pullthenpush commits here, merges the server commit, then pushes' {
+            git -C $other fetch -q; git -C $other switch -q work/remote 2>$null; git -C $other merge -q --ff-only origin/work/remote 2>$null
+            Add-Commit $other 'p1.txt' 'server'; git -C $other push -q 2>$null
+            Set-Content -LiteralPath (Join-Path $work 'p2.txt') -Value 'here'
+            $o = Invoke-GeneProf git pullthenpush speedy -Message 'both sides' 6>&1 | Out-String
+            Assert-Match $o 'Committed 1 file'
+            Assert-Match $o 'merging them'
+            Assert-True (Test-Path (Join-Path $work 'p1.txt')) 'server commit not merged'
+            Assert-Equal '0 0' (([string](git -C $work rev-list --left-right --count 'HEAD...@{u}')).Trim() -replace '\s+', ' ')
+            Assert-True ([bool](git -C $bare log --format=%s work/remote | Where-Object { $_ -eq 'both sides' })) 'local commit not pushed'
+        }
+        Test-Case 'git: pullthenpush on a conflict opens the files and pushes nothing; rerun after resolving pushes' {
+            $script:opened = @()
+            $saved = $script:GeneGitConflictOpener
+            $script:GeneGitConflictOpener = { param($Top, $Files) $script:opened += $Files }
+            try {
+                git -C $other pull -q 2>$null
+                Set-Content -LiteralPath (Join-Path $other 'p1.txt') -Value 'server edit'; git -C $other commit -q -am 'server edit'; git -C $other push -q 2>$null
+                Set-Content -LiteralPath (Join-Path $work 'p1.txt') -Value 'local edit'
+                $before = (git -C $bare rev-parse work/remote)
+                $err = try { Invoke-GeneProf git pullthenpush speedy 6>&1 | Out-Null; '' } catch { "$_" }
+                Assert-Match $err 'Nothing was pushed. Resolve the conflicts in VS Code'
+                Assert-Equal @('p1.txt') @($script:opened)
+                Assert-Equal $before (git -C $bare rev-parse work/remote) 'pushed during a conflict'
+                # Rerun with the markers still there: reopened, still nothing pushed.
+                $script:opened = @()
+                $err = try { Invoke-GeneProf git pullthenpush speedy 6>&1 | Out-Null; '' } catch { "$_" }
+                Assert-Match $err 'Nothing was pushed'
+                Assert-Equal @('p1.txt') @($script:opened)
+                # Resolve (save without markers, not staged) and rerun: merge finished and pushed.
+                Set-Content -LiteralPath (Join-Path $work 'p1.txt') -Value 'resolved'
+                $o = Invoke-GeneProf git pullthenpush speedy 6>&1 | Out-String
+                Assert-Match $o 'Merge finished \(1 resolved file'
+                Assert-Equal 'resolved' ([string](git -C $bare show work/remote:p1.txt)).Trim()
+                Assert-True (-not (git -C $work rev-parse -q --verify MERGE_HEAD)) 'merge still in progress'
+            }
+            finally { $script:GeneGitConflictOpener = $saved }
+        }
+        Test-Case 'git: pullthenpush stops on a secret-looking file and commits nothing' {
+            Set-Content -LiteralPath (Join-Path $work 'my.env') -Value 'x'
+            $head = (git -C $work rev-parse HEAD)
+            $err = try { Invoke-GeneProf git pullthenpush speedy 6>&1 | Out-Null; '' } catch { "$_" }
+            Assert-Match $err 'look like secrets'
+            Assert-Equal $head (git -C $work rev-parse HEAD) 'a commit was made'
+            Remove-Item -LiteralPath (Join-Path $work 'my.env')
+        }
+        Test-Case 'git menu: pullthenpush asks the message and the dry run' {
+            Set-Location $work
+            $o = Invoke-GeneProfMenu -Group git -Reader (New-Queue @('7', '1', 'sync msg', 'y', 'n')) 6>&1 | Out-String
+            Assert-Match $o "> prof git pullthenpush -Message 'sync msg' -WhatIf"
+        }
         Test-Case 'git: -AIOnly is gone with pushrules (retired 10/24)' {
             Assert-Throws { Invoke-GeneProf git push speedy -AIOnly 6>&1 | Out-Null } '*AIOnly*'
             Assert-NoMatch ((Get-Content -LiteralPath "$mod\GitGroup.ps1" -Raw) + (Get-Content -LiteralPath "$mod\Verbs.ps1" -Raw)) 'AIOnly|pushrules'

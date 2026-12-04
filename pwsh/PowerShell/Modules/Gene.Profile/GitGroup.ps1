@@ -9,6 +9,7 @@ $script:ProfGitVerbs = [ordered]@{
     main   = 'Go to main and pull'
     new    = 'Switch to a branch by name (asks for the name; makes the branch when it does not exist yet)'
     switch = 'Check the repo, pick a branch (here or on the server), switch to it and pull it'
+    pullthenpush = 'Commit your changes, merge in the server''s new commits, then push (a merge conflict opens in VS Code)'
 }
 $script:ProfGitDetails = @{
     status = @(
@@ -41,6 +42,15 @@ $script:ProfGitDetails = @{
         'which one (or give -Branch). A branch only on the server is created here tracking it. Ends with',
         'a fast-forward to the server copy (git merge --ff-only), so you work on its latest commit. An unknown name stops; prof git new makes one.'
     )
+    pullthenpush = @(
+        'For a repo you change on more than one machine. 1) Commits every change here with -Message (default',
+        '"Update latest"), with the same secret-name guard as push. 2) Fetches and, when the server has new commits,',
+        'merges them (git merge @{u}; no rebase). 3) Pushes the branch (setting the upstream on the first push).',
+        'When the merge conflicts it stops before pushing and opens the repo and the conflicted files in VS Code.',
+        'Resolve them there (the merge editor''s Complete Merge, or just save the files without conflict markers),',
+        'then run prof git pullthenpush again: it stages the resolved files, finishes the merge and pushes.',
+        'Files that still hold conflict markers are opened again and nothing is pushed. To give up: git merge --abort.'
+    )
 }
 $script:ProfGitUsage = @{
     status = 'prof git status [<repo>] [-WhatIf]'
@@ -49,6 +59,7 @@ $script:ProfGitUsage = @{
     main   = 'prof git main [<repo>] [-WhatIf]'
     new    = 'prof git new [<repo>] -Branch <name> [-WhatIf]'
     switch = 'prof git switch [<repo>] [-Branch <name>] [-WhatIf]'
+    pullthenpush = 'prof git pullthenpush [<repo>] [-Message <text>] [-WhatIf]'
 }
 
 $script:ProfGroups['git'] = [pscustomobject]@{
@@ -260,6 +271,108 @@ function Invoke-GeneProfGitSwitch {
     if ($LASTEXITCODE -ne 0) { throw 'git merge --ff-only stopped (see above). If this branch and the server both have new commits, merge or rebase by hand.' }
 }
 
+# How a merge conflict is shown: opens the repo and the conflicted files in VS Code. Tests replace it.
+$script:GeneGitConflictOpener = {
+    param([string]$Top, [string[]]$Files)
+    if (-not (Get-Command code -ErrorAction SilentlyContinue)) { Write-ProfWarn 'VS Code (code) is not on PATH; open the files above yourself.'; return }
+    $paths = @($Files | ForEach-Object { Join-Path $Top $_ } | Where-Object { Test-Path -LiteralPath $_ })
+    code $Top @paths
+}
+
+function Get-GeneGitConflicts {
+    <# The files git still lists as unmerged (relative paths). #>
+    param([Parameter(Mandatory)][string]$Top)
+    @(git -c safe.directory=* -C $Top diff --name-only --diff-filter=U | Where-Object { $_ })
+}
+
+function Test-GeneGitConflictMarkers {
+    <# Does this file still hold a conflict marker line (<<<<<<< or >>>>>>>)? #>
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    return [bool](Select-String -LiteralPath $Path -Pattern '^(<{7}|>{7})( |$)' -Quiet)
+}
+
+function Open-GeneGitConflicts {
+    <# Lists the conflicted files, opens them in VS Code, and stops the command (throws) without pushing. #>
+    param([Parameter(Mandatory)][string]$Top, [Parameter(Mandatory)][string[]]$Files, [string]$Repo)
+    Write-Host "Merge conflict in $($Files.Count) file(s):" -ForegroundColor Red
+    foreach ($f in $Files) { Write-Host "  $f" -ForegroundColor Red }
+    & $script:GeneGitConflictOpener -Top $Top -Files $Files
+    $again = "prof git pullthenpush$(if ($Repo) { " $Repo" })"
+    throw "Nothing was pushed. Resolve the conflicts in VS Code and save, then run $again again: it finishes the merge and pushes. To give up instead: git merge --abort."
+}
+
+function Invoke-GeneProfGitPullthenpush {
+    param([string]$Repo, [string]$Message, [switch]$WhatIf)
+    $top = Enter-GeneGitRepo -Repo $Repo
+    $g = @('-c', 'safe.directory=*', '-C', $top)
+    $branch = ([string](git @g branch --show-current)).Trim()
+    if (-not $branch) { throw 'This repo is not on a branch (detached HEAD); nothing was done. Switch to one first (prof git switch).' }
+    foreach ($d in 'rebase-merge', 'rebase-apply') {
+        $p = ([string](git @g rev-parse --git-path $d)).Trim()
+        if (-not [IO.Path]::IsPathRooted($p)) { $p = Join-Path $top $p }
+        if (Test-Path -LiteralPath $p) { throw 'A rebase is in progress here; nothing was done. Finish it (git rebase --continue) or stop it (git rebase --abort) first.' }
+    }
+    $merging = [bool](git @g rev-parse -q --verify MERGE_HEAD)
+
+    if ($WhatIf) {
+        if ($merging) { Write-Host '[WhatIf] A merge is in progress: would stage resolved files (or reopen conflicts in VS Code) and run git commit --no-edit' -ForegroundColor Yellow }
+        else { Write-Host "[WhatIf] Would run: git add -A, secret-name check, git commit -m `"$(if ($Message) { $Message } else { 'Update latest' })`" (if anything changed)" -ForegroundColor Yellow }
+        Write-Host '[WhatIf] Would run: git fetch, git merge --no-edit @{u} (when the server has new commits; a conflict opens in VS Code and stops)' -ForegroundColor Yellow
+        Write-Host "[WhatIf] Would run: git push -u origin $branch" -ForegroundColor Yellow
+        return
+    }
+
+    if ($merging) {
+        # Second run after a conflict: stage what was resolved, reopen what was not, then finish the merge.
+        $left = @(Get-GeneGitConflicts $top)
+        $stillMarked = @($left | Where-Object { Test-GeneGitConflictMarkers -Path (Join-Path $top $_) })
+        if ($stillMarked.Count) { Open-GeneGitConflicts -Top $top -Files $stillMarked -Repo $Repo }
+        if ($left.Count) { git @g add -A -- @left; if ($LASTEXITCODE -ne 0) { throw 'git add of the resolved files stopped (see above).' } }
+        git @g commit --no-edit --quiet
+        if ($LASTEXITCODE -ne 0) { throw 'git commit of the merge stopped (see above).' }
+        Write-ProfNote "Merge finished ($($left.Count) resolved file(s))."
+    }
+    else {
+        # 1) Commit what changed here, so the merge has a clean tree to work on.
+        git @g add -A
+        $staged = @(git @g diff --cached --name-only | Where-Object { $_ })
+        if ($staged.Count) {
+            if (-not (Get-Command Get-GeneGitSensitiveFiles -ErrorAction SilentlyContinue)) { Import-Module Gene.GitTools -ErrorAction Stop }
+            $suspicious = @(Get-GeneGitSensitiveFiles -Files $staged)
+            if ($suspicious.Count) {
+                git @g restore --staged -- . 2>$null
+                foreach ($s in $suspicious) { Write-Host "  $s" -ForegroundColor Red }
+                throw 'Stopped: the files above look like secrets. Nothing was committed or pushed. Add them to .gitignore (or move them out), then run again.'
+            }
+            git @g commit --quiet -m $(if ($Message) { $Message } else { 'Update latest' })
+            if ($LASTEXITCODE -ne 0) { throw 'git commit stopped (see above). Nothing was pushed.' }
+            Write-ProfNote "Committed $($staged.Count) file(s)."
+        }
+        else { Write-ProfNote 'No changes here to commit.' }
+
+        # 2) Bring the server's commits in.
+        $sync = Get-GeneGitSync $top
+        if (-not $sync.Fetched) { throw 'Could not fetch from the server (see above). Your commit is saved here; nothing was pushed. Run again when the server is reachable.' }
+        if ($sync.Upstream -and $sync.Behind -gt 0) {
+            Write-ProfNote "The server has $($sync.Behind) new commit(s); merging them."
+            git @g merge --no-edit '@{u}'
+            if ($LASTEXITCODE -ne 0) {
+                $conflicts = @(Get-GeneGitConflicts $top)
+                if ($conflicts.Count) { Open-GeneGitConflicts -Top $top -Files $conflicts -Repo $Repo }
+                throw 'git merge stopped (see above). Nothing was pushed.'
+            }
+        }
+    }
+
+    # 3) Send it.
+    $sync = Get-GeneGitSync $top
+    if ($sync.Upstream -and $sync.Ahead -eq 0) { Write-ProfNote 'Nothing to push: same as the server.'; return }
+    git @g push -u origin $branch
+    if ($LASTEXITCODE -ne 0) { throw 'git push stopped (see above). If someone pushed in the meantime, run prof git pullthenpush again.' }
+    Write-ProfNote 'Pulled and pushed: same as the server.'
+}
+
 function Read-GeneGitMenuParams {
     <# The menu's questions for one git command. Returns the parameters, or $null when the user cancels. #>
     param([Parameter(Mandatory)][string]$Verb, [scriptblock]$Reader)
@@ -273,7 +386,7 @@ function Read-GeneGitMenuParams {
     if (-not $r) { return $null }
     if ($r.Name -eq '(type a folder)') { $p.Repo = ([string](Read-GeneText -Reader $Reader -Prompt 'Repo folder')).Trim(); if (-not $p.Repo) { return $null } }
     elseif ($r.Name -ne '(this folder)') { $p.Repo = $r.Name }
-    if ($Verb -eq 'push') {
+    if ($Verb -in 'push', 'pullthenpush') {
         $m = ([string](Read-GeneText -Reader $Reader -Prompt 'Commit message (Enter = Update latest)')).Trim()
         if ($m) { $p.Message = $m }
     }
@@ -281,6 +394,6 @@ function Read-GeneGitMenuParams {
         $p.Branch = ([string](Read-GeneText -Reader $Reader -Prompt 'Branch name')).Trim()
         if (-not $p.Branch) { return $null }
     }
-    if ($Verb -in 'push', 'pull', 'main', 'new', 'switch' -and (Read-GeneYesNo -Question 'Dry run only (-WhatIf)?' -Reader $Reader)) { $p.WhatIf = $true }
+    if ($Verb -in 'push', 'pull', 'main', 'new', 'switch', 'pullthenpush' -and (Read-GeneYesNo -Question 'Dry run only (-WhatIf)?' -Reader $Reader)) { $p.WhatIf = $true }
     return $p
 }
