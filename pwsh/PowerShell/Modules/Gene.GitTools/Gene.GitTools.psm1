@@ -26,6 +26,15 @@ function Ensure-OriginRemote {
     }
 }
 
+# File names that look like secrets; a commit that stages one stops (Git-QuickPush, prof git pullthenpush).
+$script:GeneGitSensitivePatterns = @('*.env', '.env*', '*secret*', '*password*', '*credential*', '*apikey*', '*.pfx', '*.p12', '*.key')
+
+function Get-GeneGitSensitiveFiles {
+    <# The files in Files whose name looks like a secret. #>
+    param([string[]]$Files)
+    @($Files | Where-Object { $f = $_; $script:GeneGitSensitivePatterns | Where-Object { $f -like $_ } })
+}
+
 function Git-QuickPush {
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseApprovedVerbs', '', Justification='Profile helper')]
     [CmdletBinding()]
@@ -52,8 +61,7 @@ function Git-QuickPush {
     $staged = @(git diff --cached --name-only)
     if ($staged.Count -gt 0) {
         # Guard against accidentally committing sensitive files
-        $sensitivePatterns = @('*.env', '.env*', '*secret*', '*password*', '*credential*', '*apikey*', '*.pfx', '*.p12', '*.key')
-        $suspicious = @($staged | Where-Object { $f = $_; $sensitivePatterns | Where-Object { $f -like $_ } })
+        $suspicious = @(Get-GeneGitSensitiveFiles -Files $staged)
 
         if ($suspicious.Count -gt 0) {
             Write-Host "Aborting: potentially sensitive files detected in staging:" -ForegroundColor Red
@@ -117,5 +125,5 @@ function Push-SqlScripts {
 }
 
 Export-ModuleMember -Function `
-    Ensure-OriginRemote, Git-QuickPush, Git-TrustHere, `
+    Ensure-OriginRemote, Git-QuickPush, Git-TrustHere, Get-GeneGitSensitiveFiles, `
     Push-PowerShellScripts, Push-SqlScripts
