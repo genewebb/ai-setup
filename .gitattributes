@@ -1,5 +1,8 @@
 # Store every file byte-for-byte: some kit scripts must stay LF, others are CRLF. No conversion on any machine.
 * -text
+# Memory is the exception: stored LF whatever wrote it (Claude, PowerShell, an editor), checked out LF everywhere.
+# Union merges compare line by line, so a CRLF copy against an LF copy kept BOTH whole files (MEMORY.md doubled).
+memory/** text eol=lf
 # Memory indexes: both sides only ever add lines, so a merge keeps both (prof push/pull merge clones from other machines).
 memory/MEMORY.md merge=union
 memory/index_*.md merge=union
