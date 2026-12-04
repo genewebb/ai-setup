@@ -13,6 +13,7 @@
 #   PASS|FAIL <row id> exit <n> <s>s <FAIL/BUILD lines of the check>
 #   PASS|FAIL class <leg>:<class> exit <n> <s>s passed <n> failed <n>
 #   NO-CHECK <row id>              (a landed row with no check file: nothing of its own to run)
+# A retired row is skipped: retiring withdraws it before it lands, so a check file it left behind tests nothing.
 #   VALID <row id> exit 0 <s>s <n> requirement file(s) validate with no ERROR   (-ValidateDocs, documents-only row)
 #   ACCEPTED <row id> exit 0 <s>s ... failing review gates accepted in <files>   (-AcceptGateFindings, see below)
 #   SUMMARY <G> rows <n> classes <n> pass <n> fail <n> ended <UTC ISO>
@@ -53,7 +54,8 @@ $Tree = if ($Tree) { (Resolve-Path $Tree).Path } else { $Repo }
 $Classes = @($Classes | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $doc = Read-Tasks $P
 $set = Get-GroupSet $doc $Group
-$landed = @($doc.tasks | Where-Object { ([string]$_.group -eq $Group -or $set.Contains([string]$_.id)) -and $_.kind -in $script:BuildKinds -and [string]$_.state -in @('integrated', 'done') } | Sort-Object { [string]$_.id })
+$landed = @($doc.tasks | Where-Object { ([string]$_.group -eq $Group -or $set.Contains([string]$_.id)) -and $_.kind -in $script:BuildKinds -and [string]$_.state -in @('integrated', 'done') -and -not (Test-Retired $_) } | Sort-Object { [string]$_.id })
+$retiredIds = [Collections.Generic.HashSet[string]]::new([string[]]@($doc.tasks | Where-Object { Test-Retired $_ } | ForEach-Object { [string]$_.id }))
 $head = (git -C $Tree rev-parse HEAD).Trim()
 $dirtyCount = @(git -C $Tree status --porcelain --untracked-files=no).Count
 $logPath = Join-Path $Repo ".streams\logs\$Group.impact.txt"
@@ -163,6 +165,7 @@ if ($Retry) {
     $lines = @($lines | Where-Object { $_ -notlike 'SUMMARY *' })
     for ($i = 1; $i -lt $lines.Count; $i++) {
         if ($lines[$i] -match '^FAIL class (\S+) ') { $lines[$i] = (Invoke-ClassCheck $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
+        elseif ($lines[$i] -match '^FAIL (\S+) exit ' -and $retiredIds.Contains($Matches[1])) { $lines[$i] = "RETIRED $($Matches[1]) skipped: the row was retired and never landed"; [Console]::WriteLine($lines[$i]) }
         elseif ($lines[$i] -match '^FAIL (\S+) exit ') { $lines[$i] = (Invoke-RowOrValidate $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
     }
     $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID|ACCEPTED) (?!class )\S+ exit ' }).Count
