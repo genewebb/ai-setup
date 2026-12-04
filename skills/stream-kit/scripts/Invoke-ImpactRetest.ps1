@@ -13,6 +13,7 @@
 #   PASS|FAIL <row id> exit <n> <s>s <FAIL/BUILD lines of the check>
 #   PASS|FAIL class <leg>:<class> exit <n> <s>s passed <n> failed <n>
 #   NO-CHECK <row id>              (a landed row with no check file: nothing of its own to run)
+#   VALID <row id> exit 0 <s>s <n> requirement file(s) validate with no ERROR   (-ValidateDocs, documents-only row)
 #   SUMMARY <G> rows <n> classes <n> pass <n> fail <n> ended <UTC ISO>
 # Each line is also printed. Exit 0 when nothing failed, 1 otherwise. Never run two at once on one tree: the checks
 # build the main tree.
@@ -30,7 +31,12 @@ param(
     [switch] $Resume,
     # The tree the checks and classes build and run in (a detached worktree of main), when main is busy with the
     # integrator; tasks, checks and the log stay under -Repo's .streams. Its HEAD and dirty count head the log.
-    [string] $Tree = ''
+    [string] $Tree = '',
+    # Owner ruling 2026-12-04 10:57 EST ("go scoped", G31): a documents-only row (every write-set path outside .streams/
+    # under docs/ or src/Web/Documentation/) is not re-run; it gets a VALID line when `reqtools validate docs/requirements`
+    # in the tree prints no ERROR for any requirement file in its write set, else a FAIL line naming those files. Its old
+    # check pinned revisions later rows were meant to move. Help pages are judged by the test classes given in -Classes.
+    [switch] $ValidateDocs
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Streams.ps1"
@@ -51,10 +57,43 @@ function Write-ImpactLine([string] $Text) { Add-Content -LiteralPath $logPath -V
 function Invoke-RowCheck([string] $Id) {
     $checkPath = Join-Path $Repo ".streams\checks\$Id.ps1"
     $t0 = Get-Date
-    $out = & pwsh -NoProfile -File $checkPath -Root $Tree 2>&1 | Out-String
-    $code = $LASTEXITCODE
+    # A check reads STREAM_TASK to scope itself to its row; a value another grade left in this process names the wrong row,
+    # and a since time from that row does not apply to this one.
+    $prevStreamTask = $env:STREAM_TASK; $prevStreamSince = $env:STREAM_SINCE_UTC
+    $env:STREAM_TASK = $Id; $env:STREAM_SINCE_UTC = $null
+    try {
+        $out = & pwsh -NoProfile -File $checkPath -Root $Tree 2>&1 | Out-String
+        $code = $LASTEXITCODE
+    } finally { $env:STREAM_TASK = $prevStreamTask; $env:STREAM_SINCE_UTC = $prevStreamSince }
     $bad = @($out -split "`n" | Where-Object { $_ -match '^(FAIL|BUILD)' } | ForEach-Object { $_.Trim() })
     ('{0} {1} exit {2} {3:N0}s {4}' -f $(if ($code -eq 0) { 'PASS' } else { 'FAIL' }), $Id, $code, ((Get-Date) - $t0).TotalSeconds, ($bad -join ' | ')).TrimEnd()
+}
+$script:docRows = @{}
+$script:validateErrors = $null
+if ($ValidateDocs) {
+    foreach ($row in $landed) {
+        $paths = @($row.writeSet | ForEach-Object { [string]$_ } | Where-Object { $_ -notmatch '^\.streams/' })
+        if ($paths.Count -and -not @($paths | Where-Object { $_ -notmatch '^(docs/|src/Web/Documentation/)' }).Count) { $script:docRows[[string]$row.id] = $paths }
+    }
+}
+function Get-ValidateErrorFiles {
+    if ($null -ne $script:validateErrors) { return $script:validateErrors }
+    $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $out = @(& python (Join-Path $Tree 'tools\requirements\reqtools.py') validate (Join-Path $Tree 'docs\requirements') 2>&1 | ForEach-Object { [string]$_ })
+    if (-not @($out | Where-Object { $_ -match '\d+ error\(s\)' }).Count) { throw "reqtools validate printed no error count: $(($out | Select-Object -Last 3) -join ' | ')" }
+    foreach ($l in $out) { if ($l -match '^ERROR (\S+?\.yaml):') { $null = $set.Add($Matches[1]) } }
+    $script:validateErrors = $set
+    $set
+}
+function Invoke-RowOrValidate([string] $Id) {
+    if (-not $script:docRows.ContainsKey($Id)) { return Invoke-RowCheck $Id }
+    $t0 = Get-Date
+    $errs = Get-ValidateErrorFiles
+    $yaml = @($script:docRows[$Id] | Where-Object { $_ -match '^docs/requirements/.+\.yaml$' -and $_ -notmatch '/ids\.yaml$' })
+    $bad = @($yaml | Where-Object { $errs.Contains((Split-Path $_ -Leaf)) })
+    $s = ((Get-Date) - $t0).TotalSeconds
+    if ($bad.Count) { return ('FAIL {0} exit 1 {1:N0}s validate ERROR in {2}' -f $Id, $s, (($bad | ForEach-Object { Split-Path $_ -Leaf }) -join ', ')) }
+    'VALID {0} exit 0 {1:N0}s {2} requirement file(s) validate with no ERROR' -f $Id, $s, $yaml.Count
 }
 function Invoke-ClassCheck([string] $Spec) {
     $leg, $cls = $Spec -split ':', 2
@@ -80,19 +119,19 @@ if ($Resume) {
     $seen = [Collections.Generic.HashSet[string]]::new()
     foreach ($l in $lines) {
         if ($l -match '^(?:PASS|FAIL) class (\S+) ') { $null = $seen.Add("class $($Matches[1])") }
-        elseif ($l -match '^(?:PASS|FAIL|NO-CHECK) (\S+)') { $null = $seen.Add($Matches[1]) }
+        elseif ($l -match '^(?:PASS|FAIL|VALID|NO-CHECK) (\S+)') { $null = $seen.Add($Matches[1]) }
     }
     $todo = @($landed | Where-Object { -not $seen.Contains([string]$_.id) })
     [Console]::WriteLine("IMPACT-RESUME $Group head $head rows left $($todo.Count) of $($landed.Count)")
     foreach ($row in $todo) {
-        if (-not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
-        Write-ImpactLine (Invoke-RowCheck ([string]$row.id))
+        if (-not $script:docRows.ContainsKey([string]$row.id) -and -not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
+        Write-ImpactLine (Invoke-RowOrValidate ([string]$row.id))
     }
     foreach ($spec in $Classes) { if (-not $seen.Contains("class $spec")) { Write-ImpactLine (Invoke-ClassCheck $spec) } }
     $lines = @(Get-Content -LiteralPath $logPath)
-    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) (?!class )\S+ exit ' }).Count
+    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID) (?!class )\S+ exit ' }).Count
     $classCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) class ' }).Count
-    $passCount = @($lines | Where-Object { $_ -like 'PASS *' }).Count
+    $passCount = @($lines | Where-Object { $_ -like 'PASS *' -or $_ -like 'VALID *' }).Count
     $failCount = @($lines | Where-Object { $_ -like 'FAIL *' }).Count
     Write-ImpactLine "SUMMARY $Group rows $rowCount classes $classCount pass $passCount fail $failCount ended $(& $utc)"
     Add-Decision $P $Session "IMPACT-RETEST $Group resumed at head ${head}: pass $passCount fail $failCount"
@@ -107,11 +146,11 @@ if ($Retry) {
     $lines = @($lines | Where-Object { $_ -notlike 'SUMMARY *' })
     for ($i = 1; $i -lt $lines.Count; $i++) {
         if ($lines[$i] -match '^FAIL class (\S+) ') { $lines[$i] = (Invoke-ClassCheck $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
-        elseif ($lines[$i] -match '^FAIL (\S+) exit ') { $lines[$i] = (Invoke-RowCheck $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
+        elseif ($lines[$i] -match '^FAIL (\S+) exit ') { $lines[$i] = (Invoke-RowOrValidate $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
     }
-    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) (?!class )\S+ exit ' }).Count
+    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID) (?!class )\S+ exit ' }).Count
     $classCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) class ' }).Count
-    $passCount = @($lines | Where-Object { $_ -like 'PASS *' }).Count
+    $passCount = @($lines | Where-Object { $_ -like 'PASS *' -or $_ -like 'VALID *' }).Count
     $failCount = @($lines | Where-Object { $_ -like 'FAIL *' }).Count
     $sum = "SUMMARY $Group rows $rowCount classes $classCount pass $passCount fail $failCount ended $(& $utc)"
     Set-Content -LiteralPath $logPath -Value (@($lines) + $sum)
@@ -124,10 +163,10 @@ Set-Content -LiteralPath $logPath -Value "IMPACT-RETEST $Group head $head dirty-
 [Console]::WriteLine("IMPACT-RETEST $Group head $head rows $($landed.Count) classes $($Classes.Count)")
 $passCount = 0; $failCount = 0; $rowCount = 0
 foreach ($row in $landed) {
-    if (-not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
+    if (-not $script:docRows.ContainsKey([string]$row.id) -and -not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
     $rowCount++
-    $line = Invoke-RowCheck ([string]$row.id)
-    if ($line -like 'PASS *') { $passCount++ } else { $failCount++ }
+    $line = Invoke-RowOrValidate ([string]$row.id)
+    if ($line -like 'PASS *' -or $line -like 'VALID *') { $passCount++ } else { $failCount++ }
     Write-ImpactLine $line
 }
 foreach ($spec in $Classes) {
