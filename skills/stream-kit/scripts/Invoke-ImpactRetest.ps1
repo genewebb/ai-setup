@@ -33,7 +33,7 @@ param(
     # integrator; tasks, checks and the log stay under -Repo's .streams. Its HEAD and dirty count head the log.
     [string] $Tree = '',
     # Owner ruling 2026-12-04 10:57 EST ("go scoped", G31): a documents-only row (every write-set path outside .streams/
-    # under docs/ or src/Web/Documentation/) is not re-run; it gets a VALID line when `reqtools validate docs/requirements`
+    # under docs/ or src/Web/Documentation/, or none at all) is not re-run; it gets a VALID line when `reqtools validate docs/requirements`
     # in the tree prints no ERROR for any requirement file in its write set, else a FAIL line naming those files. Its old
     # check pinned revisions later rows were meant to move. Help pages are judged by the test classes given in -Classes.
     [switch] $ValidateDocs
@@ -73,7 +73,8 @@ $script:validateErrors = $null
 if ($ValidateDocs) {
     foreach ($row in $landed) {
         $paths = @($row.writeSet | ForEach-Object { [string]$_ } | Where-Object { $_ -notmatch '^\.streams/' })
-        if ($paths.Count -and -not @($paths | Where-Object { $_ -notmatch '^(docs/|src/Web/Documentation/)' }).Count) { $script:docRows[[string]$row.id] = $paths }
+        # A row that writes only .streams/ planning records changes no product file either.
+        if (@($row.writeSet).Count -and -not @($paths | Where-Object { $_ -notmatch '^(docs/|src/Web/Documentation/)' }).Count) { $script:docRows[[string]$row.id] = $paths }
     }
 }
 function Get-ValidateErrorFiles {
@@ -93,6 +94,7 @@ function Invoke-RowOrValidate([string] $Id) {
     $bad = @($yaml | Where-Object { $errs.Contains((Split-Path $_ -Leaf)) })
     $s = ((Get-Date) - $t0).TotalSeconds
     if ($bad.Count) { return ('FAIL {0} exit 1 {1:N0}s validate ERROR in {2}' -f $Id, $s, (($bad | ForEach-Object { Split-Path $_ -Leaf }) -join ', ')) }
+    if (-not $script:docRows[$Id].Count) { return 'VALID {0} exit 0 {1:N0}s writes only .streams/ planning records, no product file' -f $Id, $s }
     'VALID {0} exit 0 {1:N0}s {2} requirement file(s) validate with no ERROR' -f $Id, $s, $yaml.Count
 }
 function Invoke-ClassCheck([string] $Spec) {
