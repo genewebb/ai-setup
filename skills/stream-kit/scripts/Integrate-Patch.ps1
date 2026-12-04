@@ -28,7 +28,7 @@
 param(
     [Parameter(Mandatory)] [string] $Repo,
     [Parameter(Mandatory)] [string] $Session,
-    [string] $Task = '',
+    [string] $Task = '',  # one id, or a comma list of ids drained together (batch drain)
     [string] $PushRef = $(if ($null -ne $env:STREAM_PUSH_REF) { $env:STREAM_PUSH_REF } else { '<profile>' }),
     [switch] $NoCommit
 )
@@ -162,7 +162,11 @@ if (-not $NoCommit) {
 # FOCUS (2026-10-05 priority-focus-design 3.1): only rows in the focus set (lib\Streams.ps1 Get-FocusSet) are applied.
 # A built row outside it is reported NOT-FOCUS and stays built until its group's turn.
 $focusSet = Get-FocusSet $doc
-$allBuilt = @($doc.tasks | Where-Object { $_.state -eq 'built' -and ($Task -eq '' -or $_.id -eq $Task) })
+# -Task takes one id or a comma list: a list drains as the batch drain would over those rows, so a hand chain names
+# its rows in ONE call; one call per row never batches and pays a census per row (2026-12-03: 20 single grades,
+# 381 s of census each).
+$taskSet = @($Task -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$allBuilt = @($doc.tasks | Where-Object { $_.state -eq 'built' -and (-not $taskSet.Count -or $taskSet -contains [string]$_.id) })
 foreach ($nf in @($allBuilt | Where-Object { -not $focusSet.Contains([string]$_.id) })) { "NOT-FOCUS $($nf.id) (built; waits for its group $($nf.group) to become focus)" }
 # Applied in PRIORITY order (lib\Streams.ps1 Get-PriorityRankMap: the focus groups as written in config.json), board
 # order inside a group (owner ruling 2026-10-14).
@@ -268,10 +272,16 @@ if ($batchMax -gt 1) {
     if (-not $bLock) { "RETRY $($t.id) (main tree busy: $(Get-MainTreeLockHolder $P))"; exit 0 }
     $bRows = [Collections.Generic.List[object]]::new(); $bPatch = @{}; $bOwn = @{}
     $bSeen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    # A row that turned a batch red joins no later batch while its patch is unchanged: it drains singly, so its red
+    # never sends other rows' grades back to the single drain again (3 BATCH-REDs on one row, 2026-12-03, ~30 min each).
+    $bRedFile = Join-Path $P.Root 'suites\batch-red.json'
+    $bRedMap = @{}
+    try { if (Test-Path -LiteralPath $bRedFile) { $bRedJson = Get-Content -Raw -LiteralPath $bRedFile | ConvertFrom-Json; foreach ($bRedProp in $bRedJson.PSObject.Properties) { $bRedMap[$bRedProp.Name] = [string]$bRedProp.Value } } } catch { $bRedMap = @{} }
     foreach ($c in @($ready | Where-Object { $_.kind -in @('code', 'docs', 'mockup') -and -not (Get-Field $_ 'artifacts', 'coLandWith') -and -not (Test-InPlaceWriteSet $_.writeSet) -and (Test-DepsAt $doc $_ @('integrated', 'done')) })) {
         if ($bRows.Count -ge $batchMax) { break }
         $ok = $false
         $cp = [string](Get-Field $c 'artifacts', 'patch'); if ($cp -and -not [IO.Path]::IsPathRooted($cp)) { $cp = Join-Path $Repo $cp }
+        if ($cp -and $bRedMap.ContainsKey([string]$c.id) -and (Test-Path -LiteralPath $cp -PathType Leaf) -and $bRedMap[[string]$c.id] -eq (Get-FileHash -LiteralPath $cp -Algorithm SHA256).Hash) { if (-not $bRows.Count) { break } else { continue } }
         if (((Get-Field $c 'artifacts', 'check') -or (Get-Field $c 'artifacts', 'grader')) -and $cp -and (Test-Path -LiteralPath $cp -PathType Leaf) -and -not @(Get-DependencyBaseDrift $P $doc $c | Where-Object { $_ }).Count) {
             $cps = @(Get-PatchPaths $cp | Where-Object { $_ })
             if ($cps.Count -and -not @($cps | Where-Object { $_ -match $script:AllocatorFileRx -or $_ -match $script:CompositionFileRx -or $bSeen.Contains($_) }).Count) {
@@ -367,7 +377,10 @@ if ($batchMax -gt 1) {
             $script:intentPaths = @()
             Remove-Item -LiteralPath (Join-Path $P.Root 'main-pending.json') -Force -ErrorAction SilentlyContinue
             Write-StepTime $bId 'reverse'
-            Add-Decision $P $Session "BATCH-RED $($bIds -join ',') (red: $redId); draining singly"
+            try {
+                $bRedPatch = $bPatch[$redId]
+                if ($bRedPatch -and (Test-Path -LiteralPath $bRedPatch -PathType Leaf)) { New-Item -ItemType Directory -Path (Split-Path $bRedFile) -Force | Out-Null; $bRedMap[$redId] = (Get-FileHash -LiteralPath $bRedPatch -Algorithm SHA256).Hash; Write-AtomicText $bRedFile ($bRedMap | ConvertTo-Json) }
+            } catch { }            Add-Decision $P $Session "BATCH-RED $($bIds -join ',') (red: $redId); draining singly"
             "BATCH-RED $($bIds -join ',') (red: $redId); draining singly"
         } else {
             $landed = [Collections.Generic.List[object]]::new()

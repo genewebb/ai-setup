@@ -14,6 +14,15 @@ function Get-BoardProblems($Tasks) {
 
     foreach ($t in $byId.Values) { foreach ($d in DepsOf $t) { if (-not $byId.ContainsKey([string]$d)) { $problems.Add("UNKNOWN-DEP $($t['id']) -> $d") } } }
 
+    # Only open rows are ever asked "is X an ancestor of Y" (Pair below), so each ancestor set holds open ids only; the
+    # walk still runs through closed rows, so an order through an integrated row still counts. Whole-board sets over
+    # ~3,500 rows took ~20 s inside the tasks.json lock (2026-12-03) and held every other writer out.
+    $open = @($byId.Values | Where-Object { $_['state'] -notin @('integrated', 'done') -and $_['kind'] -notin @('gate', 'integration') })
+    $openIds = [Collections.Generic.HashSet[string]]::new()
+    foreach ($t in $open) { [void]$openIds.Add([string]$t['id']) }
+    $depsById = @{}
+    foreach ($k in $byId.Keys) { $depsById[$k] = @(DepsOf $byId[$k] | Where-Object { $byId.ContainsKey([string]$_) } | ForEach-Object { [string]$_ }) }
+
     # ancestors (transitive dependsOn) per task, iterative, with cycle detection
     $anc = @{}; $state = @{}   # state: 1 = on the stack, 2 = done
     foreach ($root in @($byId.Keys)) {
@@ -22,24 +31,23 @@ function Get-BoardProblems($Tasks) {
         $stack.Push(@($root, 0))
         while ($stack.Count) {
             $frame = $stack.Pop(); $id = $frame[0]; $i = $frame[1]
-            $deps = @(DepsOf $byId[$id] | Where-Object { $byId.ContainsKey([string]$_) })
+            $deps = $depsById[$id]
             if ($i -eq 0) { $state[$id] = 1 }
             if ($i -lt $deps.Count) {
                 $stack.Push(@($id, ($i + 1)))
-                $d = [string]$deps[$i]
+                $d = $deps[$i]
                 if ($state[$d] -eq 1) { $problems.Add("CYCLE $id -> $d") }
                 elseif ($state[$d] -ne 2) { $stack.Push(@($d, 0)) }
                 continue
             }
             $set = [Collections.Generic.HashSet[string]]::new()
-            foreach ($d in $deps) { [void]$set.Add([string]$d); if ($anc.ContainsKey([string]$d)) { $set.UnionWith($anc[[string]$d]) } }
+            foreach ($d in $deps) { if ($openIds.Contains($d)) { [void]$set.Add($d) }; if ($anc.ContainsKey($d)) { $set.UnionWith($anc[$d]) } }
             $anc[$id] = $set; $state[$id] = 2
         }
     }
     if (@($problems | Where-Object { $_ -like 'CYCLE*' }).Count) { return , $problems }
 
     # unordered write-set overlaps among open tasks
-    $open = @($byId.Values | Where-Object { $_['state'] -notin @('integrated', 'done') -and $_['kind'] -notin @('gate', 'integration') })
     $exact = @{}; $wild = [Collections.Generic.List[object]]::new(); $all = [Collections.Generic.List[object]]::new()
     foreach ($t in $open) {
         foreach ($w in @($t['writeSet'])) {
