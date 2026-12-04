@@ -112,10 +112,9 @@ leaves the indentation behind — 678 characters of it between one call and its 
 400-character window went red against correct code. Collapse whitespace before measuring
 (`[regex]::Replace($slice,'\s+',' ')`), then a 200-char window is stable at any comment volume.
 
-**NEVER write a regex into a grader through a non-raw Python heredoc.** `` becomes a literal
-BACKSPACE and `
-` becomes real newlines. This has now corrupted two clause repairs: `u7b-16`'s
-`WHERE` (unsatisfiable for any source) and `u7b-21`'s W3 member bound (matched nothing, so the
+**NEVER write a regex into a grader through a non-raw Python heredoc.** `\b` becomes a literal
+BACKSPACE and `\r\n` becomes real newlines. This has now corrupted two clause repairs: `u7b-16`'s
+`\bWHERE\b` (unsatisfiable for any source) and `u7b-21`'s W3 member bound (matched nothing, so the
 slice silently became the whole file and **a stub with the subject DELETED still went green**). The
 grader "passed" both times. Use raw strings, and **always re-probe a repaired clause against a stub
 that should fail it** — re-running it is not verification.
