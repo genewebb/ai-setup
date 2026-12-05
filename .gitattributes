@@ -4,6 +4,12 @@
 * -text
 # Shell scripts run under bash, which reads a CR as part of the line: stored and checked out LF everywhere.
 *.sh text eol=lf
+# Markdown, JSON, YAML and Python: stored and checked out LF everywhere (no tracked file of these needs CR bytes, L1).
+*.md text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.py text eol=lf
 # Memory is the exception: stored LF whatever wrote it (Claude, PowerShell, an editor), checked out LF everywhere.
 # Union merges compare line by line, so a CRLF copy against an LF copy kept BOTH whole files (MEMORY.md doubled).
 memory/** text eol=lf
