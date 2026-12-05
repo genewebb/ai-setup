@@ -1,4 +1,6 @@
-# Store every file byte-for-byte: some kit scripts must stay LF, others are CRLF. No conversion on any machine.
+# Store every file byte-for-byte for now. No tracked file needs CR bytes (kit L1 review 2026-12-04, IN-20261205001129-b97f):
+# the kit's CRLF tests build their bytes at run time. A renormalize changes installed-kit hashes once: runners re-exec
+# (STALE-CODE), Publish-KitFile -BaseHash refuses stages taken before it, machine-config may report drift once.
 * -text
 # Memory is the exception: stored LF whatever wrote it (Claude, PowerShell, an editor), checked out LF everywhere.
 # Union merges compare line by line, so a CRLF copy against an LF copy kept BOTH whole files (MEMORY.md doubled).
