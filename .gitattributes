@@ -2,6 +2,8 @@
 # the kit's CRLF tests build their bytes at run time. A renormalize changes installed-kit hashes once: runners re-exec
 # (STALE-CODE), Publish-KitFile -BaseHash refuses stages taken before it, machine-config may report drift once.
 * -text
+# Shell scripts run under bash, which reads a CR as part of the line: stored and checked out LF everywhere.
+*.sh text eol=lf
 # Memory is the exception: stored LF whatever wrote it (Claude, PowerShell, an editor), checked out LF everywhere.
 # Union merges compare line by line, so a CRLF copy against an LF copy kept BOTH whole files (MEMORY.md doubled).
 memory/** text eol=lf
