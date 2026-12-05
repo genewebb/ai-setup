@@ -45,7 +45,7 @@ $script:ProfGitDetails = @{
     pullthenpush = @(
         'For a repo you change on more than one machine. 1) Commits every change here with -Message (default',
         '"Update latest"), with the same secret-name guard as push. 2) Fetches and, when the server has new commits,',
-        'merges them (git merge @{u}; no rebase). 3) Pushes the branch (setting the upstream on the first push).',
+        'merges them (git merge -X renormalize @{u}; no rebase). 3) Pushes the branch (setting the upstream on the first push).',
         'When the merge conflicts it stops before pushing and opens the repo and the conflicted files in VS Code.',
         'Resolve them there (the merge editor''s Complete Merge, or just save the files without conflict markers),',
         'then run prof git pullthenpush again: it stages the resolved files, finishes the merge and pushes.',
@@ -318,7 +318,7 @@ function Invoke-GeneProfGitPullthenpush {
     if ($WhatIf) {
         if ($merging) { Write-Host '[WhatIf] A merge is in progress: would stage resolved files (or reopen conflicts in VS Code) and run git commit --no-edit' -ForegroundColor Yellow }
         else { Write-Host "[WhatIf] Would run: git add -A, secret-name check, git commit -m `"$(if ($Message) { $Message } else { 'Update latest' })`" (if anything changed)" -ForegroundColor Yellow }
-        Write-Host '[WhatIf] Would run: git fetch, git merge --no-edit @{u} (when the server has new commits; a conflict opens in VS Code and stops)' -ForegroundColor Yellow
+        Write-Host '[WhatIf] Would run: git fetch, git merge --no-edit -X renormalize @{u} (when the server has new commits; a conflict opens in VS Code and stops)' -ForegroundColor Yellow
         Write-Host "[WhatIf] Would run: git push -u origin $branch" -ForegroundColor Yellow
         return
     }
@@ -356,7 +356,8 @@ function Invoke-GeneProfGitPullthenpush {
         if (-not $sync.Fetched) { throw 'Could not fetch from the server (see above). Your commit is saved here; nothing was pushed. Run again when the server is reachable.' }
         if ($sync.Upstream -and $sync.Behind -gt 0) {
             Write-ProfNote "The server has $($sync.Behind) new commit(s); merging them."
-            git @g merge --no-edit '@{u}'
+            # -X renormalize: a side committed before a .gitattributes line-ending change merges as if normalized.
+            git @g merge --no-edit -X renormalize '@{u}'
             if ($LASTEXITCODE -ne 0) {
                 $conflicts = @(Get-GeneGitConflicts $top)
                 if ($conflicts.Count) { Open-GeneGitConflicts -Top $top -Files $conflicts -Repo $Repo }

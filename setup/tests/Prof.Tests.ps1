@@ -860,6 +860,47 @@ try {
             $o = Invoke-GeneProfMenu -Group git -Reader (New-Queue @('7', '1', 'sync msg', 'y', 'n')) 6>&1 | Out-String
             Assert-Match $o "> prof git pullthenpush -Message 'sync msg' -WhatIf"
         }
+        # Line endings: memory index files merge by union. A CRLF copy against an LF copy differs on every line, and
+        # union then keeps both whole files. memory/** is stored LF (text eol=lf) and prof merges renormalize.
+        $crlf = { param($Path, [string[]]$Lines) [IO.File]::WriteAllText($Path, (($Lines -join "`r`n") + "`r`n")) }
+        $lf = { param($Path, [string[]]$Lines) [IO.File]::WriteAllText($Path, (($Lines -join "`n") + "`n")) }
+        Test-Case 'git: pullthenpush merges an old CRLF MEMORY.md with the LF-normalized one without doubling it' {
+            $eb = Join-Path $root 'eol.git'; git init -q --bare -b main $eb
+            $ea = Join-Path $root 'eol-a'; New-Repo $ea
+            # Before the fix: byte-for-byte, union, and a CRLF MEMORY.md (as one machine wrote it).
+            Set-Content -LiteralPath (Join-Path $ea '.gitattributes') -Value @('* -text', 'memory/MEMORY.md merge=union')
+            New-Item -ItemType Directory -Force -Path (Join-Path $ea 'memory') | Out-Null
+            & $crlf (Join-Path $ea 'memory\MEMORY.md') @('Index of memories', '- one', '- two')
+            git -C $ea add -A; git -C $ea commit -q -m base; git -C $ea remote add origin $eb; git -C $ea push -q -u origin main 2>$null
+            $eo = Join-Path $root 'eol-b'; git clone -q $eb $eo 2>$null
+            git -C $eo config user.name t; git -C $eo config user.email t@t; git -C $eo config core.autocrlf false
+            # Machine B takes the fix (the repo's real .gitattributes), renormalizes, adds a line, pushes.
+            Copy-Item -LiteralPath (Join-Path $repoRoot '.gitattributes') -Destination (Join-Path $eo '.gitattributes') -Force
+            git -C $eo add --renormalize .; git -C $eo add -A; git -C $eo commit -q -m 'normalize'
+            & $lf (Join-Path $eo 'memory\MEMORY.md') @('Index of memories', '- one', '- two', '- from b')
+            git -C $eo commit -q -am 'b line'; git -C $eo push -q 2>$null
+            # Machine A, still on the old CRLF copy, adds its own line and runs pullthenpush.
+            & $crlf (Join-Path $ea 'memory\MEMORY.md') @('Index of memories', '- one', '- two', '- from a')
+            Invoke-GeneProf git pullthenpush $ea -Message 'a line' 6>&1 | Out-Null
+            $m = [string](git -C $eb show main:memory/MEMORY.md | Out-String)
+            Assert-Equal 1 ([regex]::Matches($m, '(?m)^Index of memories').Count) "MEMORY.md doubled: $m"
+            Assert-Match $m '- from a'
+            Assert-Match $m '- from b'
+            Assert-Match ([string](git -C $ea ls-files --eol memory/MEMORY.md)) '^i/lf '
+        }
+        Test-Case 'git: once normalized, a CRLF write is stored LF and merges by union line by line' {
+            $ea = Join-Path $root 'eol-a'; $eo = Join-Path $root 'eol-b'
+            git -C $eo pull -q 2>$null
+            & $crlf (Join-Path $ea 'memory\MEMORY.md') (@((Get-Content (Join-Path $ea 'memory\MEMORY.md'))) + '- crlf writer')
+            git -C $ea commit -q -am 'crlf writer'
+            & $lf (Join-Path $eo 'memory\MEMORY.md') (@((Get-Content (Join-Path $eo 'memory\MEMORY.md'))) + '- lf writer')
+            git -C $eo commit -q -am 'lf writer'; git -C $eo push -q 2>$null
+            Invoke-GeneProf git pullthenpush $ea 6>&1 | Out-Null
+            $m = [string](git -C (Join-Path $root 'eol.git') show main:memory/MEMORY.md | Out-String)
+            Assert-Equal 1 ([regex]::Matches($m, '(?m)^Index of memories').Count) "MEMORY.md doubled: $m"
+            Assert-Match $m '- crlf writer'; Assert-Match $m '- lf writer'
+            Assert-Match ([string](git -C $ea ls-files --eol memory/MEMORY.md)) '^i/lf '
+        }
         Test-Case 'git: -AIOnly is gone with pushrules (retired 10/24)' {
             Assert-Throws { Invoke-GeneProf git push speedy -AIOnly 6>&1 | Out-Null } '*AIOnly*'
             Assert-NoMatch ((Get-Content -LiteralPath "$mod\GitGroup.ps1" -Raw) + (Get-Content -LiteralPath "$mod\Verbs.ps1" -Raw)) 'AIOnly|pushrules'

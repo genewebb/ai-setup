@@ -118,7 +118,7 @@ function Invoke-GeneMergeFromTarget {
     Invoke-GeneGit $Hub @('fetch', '-q', $Repo.Url, 'main') | Out-Null
     $incoming = [int]((Invoke-GeneGit $Hub @('rev-list', '--count', 'HEAD..FETCH_HEAD')) | Select-Object -First 1)
     if ($incoming -eq 0) { return [pscustomobject]@{ Merged = 0 } }
-    $r = Invoke-GeneGitResult $Hub @('merge', '--no-edit', '-m', "prof: merge $($Repo.Name)", 'FETCH_HEAD')
+    $r = Invoke-GeneGitResult $Hub @('merge', '--no-edit', '-X', 'renormalize', '-m', "prof: merge $($Repo.Name)", 'FETCH_HEAD')
     if ($r.Code -ne 0) {
         $conflicts = @((Invoke-GeneGitResult $Hub @('diff', '--name-only', '--diff-filter=U')).Out | Where-Object { $_ })
         Invoke-GeneGitResult $Hub @('merge', '--abort') | Out-Null
@@ -170,6 +170,8 @@ function Set-GeneTargetGitConfig {
     #>
     param([Parameter(Mandatory)][string]$Hub, [Parameter(Mandatory)]$Repo, [string]$Name, [string]$Email)
     Invoke-GeneRepoGit $Repo @('config', 'core.autocrlf', 'false') | Out-Null
+    # Hand merges too: a commit from before a .gitattributes line-ending change merges as if normalized.
+    Invoke-GeneRepoGit $Repo @('config', 'merge.renormalize', 'true') | Out-Null
     if ($Name) { Invoke-GeneRepoGit $Repo @('config', 'user.name', $Name) | Out-Null }
     if ($Email) { Invoke-GeneRepoGit $Repo @('config', 'user.email', $Email) | Out-Null }
     $origin = (Invoke-GeneGitResult $Hub @('remote', 'get-url', 'origin')).Out | Select-Object -First 1
