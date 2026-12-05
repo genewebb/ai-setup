@@ -1541,7 +1541,11 @@ if (Test-Path (Join-Path $Root 'impl.txt')) { 'PASS A2'; exit 0 } else { 'FAIL A
     $hl3 = Get-Content -Raw (Join-Path $gr '.streams\logs\H1.G.grader.wt.txt')
     Case 'a default run grades check AND grader into one log and fails when either fails' ($hx3 -ne 0 -and $hl3 -match 'FAIL A2' -and $hl3 -match 'FAIL A1' -and $hl3 -match '(?m)^GRADER sha \S+\+\S+ ') "exit $hx3 : $hl3"
     Set-Content (Join-Path $hwt 'impl.txt') 'done'
+    # Integrate-Patch and Close-Group call the grader with &: it must leave the caller's STREAM_TASK and since as it found them.
+    $envT0 = $env:STREAM_TASK; $envS0 = $env:STREAM_SINCE_UTC; $env:STREAM_TASK = 'outer-task'; $env:STREAM_SINCE_UTC = 'outer-since'
     $hr4 = @(& "$S\Invoke-Grader.ps1" -Repo $gr -Task H1.G -Root $hwt -Label wt); $hx4 = $LASTEXITCODE
+    $envT1 = $env:STREAM_TASK; $envS1 = $env:STREAM_SINCE_UTC; $env:STREAM_TASK = $envT0; $env:STREAM_SINCE_UTC = $envS0
+    Case 'a grader run restores the caller''s STREAM_TASK and STREAM_SINCE_UTC' ($envT1 -eq 'outer-task' -and $envS1 -eq 'outer-since') "STREAM_TASK=$envT1 STREAM_SINCE_UTC=$envS1"
     Case 'check and grader both green is a PASS' ($hx4 -eq 0 -and ($hr4 -join ' ') -match 'PASS A1' -and ($hr4 -join ' ') -match 'PASS A2') "exit $hx4 : $($hr4 -join ' | ')"
     # An inherited ENABLED backup privilege lets a deny-ACL test read what it denied itself: the grader disables it.
     $privOk = @(& whoami.exe /priv 2>&1) -match '^SeBackupPrivilege\s'

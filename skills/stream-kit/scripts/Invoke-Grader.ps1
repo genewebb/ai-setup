@@ -103,8 +103,6 @@ if ($censusScript) {
 $log = Join-Path $P.Logs "$Task.grader.$Label.txt"
 if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
 $since = Get-TaskSince $doc $t
-$env:STREAM_TASK = $Task
-$env:STREAM_SINCE_UTC = $since
 $mainLock = $null
 if ((Resolve-Path $Root).Path.TrimEnd('\') -eq $Repo.TrimEnd('\')) {
     # One writer on main: Enter-MainTreeLock is the same lock the integrator takes around its apply.
@@ -179,6 +177,12 @@ function Get-ScriptLaunch([string] $Path) {
     if ([IO.Path]::GetExtension($Path) -ieq '.py') { return @{ exe = 'python'; argv = @('-I', $Path, $Root) } }
     @{ exe = 'pwsh'; argv = @('-NoProfile', '-NonInteractive', '-File', $Path, '-Root', $Root) }
 }
+# The grader children read STREAM_TASK and STREAM_SINCE_UTC. Integrate-Patch and Close-Group call this script with &,
+# so the values are restored when the run ends: a value left behind would scope a later check in that process to this row.
+$prevStreamTask = $env:STREAM_TASK
+$prevStreamSince = $env:STREAM_SINCE_UTC
+$env:STREAM_TASK = $Task
+$env:STREAM_SINCE_UTC = $since
 try {
     foreach ($g in $scripts) {
         $launch = Get-ScriptLaunch $g
@@ -250,6 +254,8 @@ try {
     # .part log open or builds on after the run is over.
     if ($proc -and -not $proc.HasExited) { try { $proc.Kill($true) } catch { }; Stop-GraderJob $job }
     if ($mainLock) { $mainLock.Dispose() }
+    $env:STREAM_TASK = $prevStreamTask
+    $env:STREAM_SINCE_UTC = $prevStreamSince
 }
 $identity = ($scripts | ForEach-Object { if ($_ -eq $censusScript) { "census:$(Get-GraderHash $_)" } else { Get-GraderHash $_ } }) -join '+'
 Add-LineTo $log ("GRADER sha {0} since {1}" -f $identity, $(if ($since) { $since } else { '-' }))
