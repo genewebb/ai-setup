@@ -34,7 +34,7 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - **[Laptop shell = CORP\agenewe, not genewe](reference_corp_dual_accounts.md)** · [runs Claude elevated by choice](feedback_runs_elevated_by_choice.md) · [Key repos](project_repos.md) · [workspace start](project_workspace_start_convention.md)
 - [vNext = SPEEDY, light speed humor](feedback_call_it_speedy_with_speed_humor.md) · [CDP = Common Data Platform, not Chrome DevTools](reference_cdp_is_common_data_platform.md)
 - [Seq events also in SQL: logging.tSystemLog (Profisee DB + PROD speedmerchants)](reference_systemlog_table.md)
-- [HomeAI 890M: kernel cmdline needs proxmox-boot-tool refresh (ttm unapplied until 12/04); LLM bench in CT 150; agent = OpenCode](reference_homeai_gpu_ttm_boot_refresh_2026-12-04.md)
+- [HomeAI 890M: kernel cmdline needs proxmox-boot-tool refresh (ttm unapplied until 12/04); LLM bench in CT 150; agent = OpenCode](reference_homeai_gpu_ttm_boot_refresh_2026-12-04.md) · [HomeAI model ladder 12/04: Qwen3.6-35B-A3B Q4 wins 20/20 @17 tok/s; needs docker-host off](project_homeai_local_model_ladder_2026-12-04.md)
 
 ## Active work (newest first; full status in each file)
 - **[Lab harness installs over ssh: SQL setup as SYSTEM task, CrewChief silent service loop, -File stdin hang (12/04)](reference_lab_harness_install_over_ssh_2026-12-04.md)**
