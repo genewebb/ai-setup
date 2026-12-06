@@ -89,10 +89,16 @@ trap { if ("$_" -like 'TRANSITION-REFUSED*') { Write-Output "$_"; exit 6 } else 
     }
     if ($AddWriteSet.Count) {
         $new = @($AddWriteSet | ForEach-Object { ConvertTo-RepoRel $_ } | Where-Object { $_ -and -not (Test-InWriteSet $_ $t.writeSet) } | Sort-Object -Unique)
-        $others = @($doc.tasks | Where-Object { $_.id -ne $t.id -and $_.state -notin @('integrated', 'done') -and $_.kind -notin @('gate', 'integration') })
+        # Inside the tasks lock: the dependsOn walk runs only for a row that shares a new file, over one index built
+        # once, because a walk per open row with a fresh index each time held the lock 60-90 s on a 500-row board
+        # (kit item IN-20261206042140-3b1e).
+        $others = if ($new.Count) { @($doc.tasks | Where-Object { $_.id -ne $t.id -and $_.state -notin @('integrated', 'done') -and $_.kind -notin @('gate', 'integration') }) } else { @() }
+        $byIdWs = if ($others.Count) { Get-TaskIndex $doc.tasks } else { $null }
         foreach ($o in $others) {
-            if ((Test-DependsOnChain $doc.tasks $t $o.id) -or (Test-DependsOnChain $doc.tasks $o $t.id)) { continue }
-            foreach ($f in $new) { if (Test-WriteSetOverlap @($f) $o.writeSet) { $script:overlap += "$f overlaps $($o.id) ($($o.state))" } }
+            $hits = @(foreach ($f in $new) { if (Test-WriteSetOverlap @($f) $o.writeSet) { $f } })
+            if (-not $hits.Count) { continue }
+            if ((Test-DependsOnChain $doc.tasks $t $o.id $byIdWs) -or (Test-DependsOnChain $doc.tasks $o $t.id $byIdWs)) { continue }
+            foreach ($f in $hits) { $script:overlap += "$f overlaps $($o.id) ($($o.state))" }
         }
         if ($script:overlap.Count) { return $null }
         if ($new.Count) {

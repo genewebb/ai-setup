@@ -2701,6 +2701,31 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     $ms66v2 = $sw66v.ElapsedMilliseconds
     Case '66v one drifted row deep in the chain: not build-ready, listed once, answered in under 10 s' ((-not $ready66v2) -and $drifted66v.Count -eq 1 -and $drifted66v[0].dep -eq 'G1.C03' -and $ms66v2 -lt 10000) "ready=$ready66v2 drifted=$($drifted66v.Count) first=$(if ($drifted66v.Count) { $drifted66v[0].dep }) ms=$ms66v2"
 
+    # ---- 66x. A WRITE-SET WIDENING ON A LARGE BOARD RETURNS FAST. Authors held the tasks lock 60-90 s per
+    # -AddWriteSet call on a 500-row board: a dependsOn walk ran both ways for every open row, each with a fresh
+    # index (kit item IN-20261206042140-3b1e). The widening must still refuse an unordered overlap.
+    $r66x = New-Repo 'r66x' ([ordered]@{ 'G1.A' = (ContentGrader 'G1.A' 'ok') }); $repos += $r66x
+    $d66x = J $r66x
+    $rows66x = [Collections.Generic.List[object]]::new()
+    $tpl66x = $d66x.tasks[0]
+    $tpl66x.state = 'building'; $tpl66x.writeSet = @('a66x.txt')
+    $tpl66x.claim = [ordered]@{ role = 'build'; session = 'build-66x'; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); beat = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    $rows66x.Add($tpl66x)
+    for ($n66x = 1; $n66x -le 500; $n66x++) {
+        $row66x = $tpl66x | ConvertTo-Json -Depth 20 | ConvertFrom-Json -AsHashtable
+        $row66x.id = 'G1.W{0:D3}' -f $n66x; $row66x.state = 'planned'; $row66x.claim = $null; $row66x.writeSet = @("W$n66x.txt"); $row66x.title = "wide $n66x"
+        $row66x.dependsOn = @(@(($n66x - 1), ($n66x - 2)) | Where-Object { $_ -ge 1 } | ForEach-Object { 'G1.W{0:D3}' -f $_ })
+        $rows66x.Add($row66x)
+    }
+    $d66x.tasks = $rows66x.ToArray()
+    Set-Content -Path (Join-Path $r66x '.streams\tasks.json') -Encoding utf8 -Value ($d66x | ConvertTo-Json -Depth 50)
+    $sw66x = [Diagnostics.Stopwatch]::StartNew()
+    $o66x = & "$S\Update-Task.ps1" -Repo $r66x -Task 'G1.A' -Role build -Session build-66x -AddWriteSet 'b66x.txt'; $code66x = $LASTEXITCODE
+    $ms66x = $sw66x.ElapsedMilliseconds
+    $ws66x = @((J $r66x).tasks | Where-Object { $_.id -eq 'G1.A' } | ForEach-Object { $_.writeSet })
+    Case '66x a widening on a 500-row board is accepted in under 15 s' ($code66x -eq 0 -and $ws66x -contains 'b66x.txt' -and $ms66x -lt 15000) "code=$code66x ms=$ms66x out=$($o66x -join ' | ')"
+    $o66x2 = & "$S\Update-Task.ps1" -Repo $r66x -Task 'G1.A' -Role build -Session build-66x -AddWriteSet 'W250.txt'; $code66x2 = $LASTEXITCODE
+    Case '66x a widening onto an unordered open row''s file is still refused' ($code66x2 -eq 7 -and "$o66x2" -match 'W250\.txt overlaps G1\.W250') "code=$code66x2 out=$($o66x2 -join ' | ')"
     # ---- 66g. A BASE IS NEVER LAID WHILE ANOTHER HOLDER HAS THE MAIN TREE. On 2026-10-17 Builder 4's pre-stage listed
     # main's untracked files while the integrator had G9.T010's patch applied for its grader (kit item
     # IN-20261017025015-83de). New-TaskWorktree now reads main under main-grader.lock; a busy lock throws with the text a
@@ -5273,7 +5298,7 @@ exit 1
     # 104d: a grader that hangs on MAIN is an environment failure for the integrator (RETRY, task stays built), never
     # SUSPECT: the timeout says nothing about the code or the grader's clauses.
     $g104d = "param([string]`$Root)`nif (`$Root -like '*\wt\*') { 'PASS C1'; exit 0 } else { 'FAIL C1'; Start-Sleep -Seconds 90; exit 1 }"
-    $r104d = New-Repo 'r104d' @{ 'G1.O' = $g104d }; $repos += $r104d
+    $r104d = New-Repo 'r104d-main' @{ 'G1.O' = $g104d }; $repos += $r104d
     [void](Build $r104d 'G1.O' 'O done' 'build-104d')
     $env:STREAM_GRADER_TIMEOUT_SECONDS = '3'
     try { $o104d = @(& "$S\Integrate-Patch.ps1" -Repo $r104d -Session integ-104d 3>$null) } finally { Remove-Item Env:\STREAM_GRADER_TIMEOUT_SECONDS -ErrorAction SilentlyContinue }
@@ -5340,6 +5365,15 @@ if ($Mode -eq 'retest') { exit 0 } else { exit 1 }
     $path105g = $env:PATH; $env:PATH = "$bin105g;$path105g"; $saved105g = $env:STREAM_PW_LIST_TIMEOUT_SECONDS; Remove-Item Env:\STREAM_PW_LIST_TIMEOUT_SECONDS -ErrorAction SilentlyContinue
     try { $x105g = @(& "$S\Export-SuiteResults.ps1" -Repo $pr -Run run-P1-1 2>&1) } finally { $env:PATH = $path105g; if ($saved105g) { $env:STREAM_PW_LIST_TIMEOUT_SECONDS = $saved105g } }
     Case '105g with the timeout variable unset a short Playwright --list is not reported as timed out' (($x105g -join ' ') -notmatch 'timed out after') "out=$($x105g -join ' | ')"
+    # 105h (kit item IN-20261205212244-eaf9): npx.cmd finds its own files through %~dp0, which cmd.exe resolves against
+    # the working directory when the batch is started by bare name. The fake prints the json beside it only when %~dp0
+    # is its own folder, as the real npx.cmd reads node_modules\npm\bin\npx-cli.js beside it.
+    $bin105h = Join-Path $Scratch 'npx105h'; New-Item -ItemType Directory -Path $bin105h -Force | Out-Null
+    Set-Content -Path (Join-Path $bin105h 'list.json') -Encoding ascii -Value '{"config":{},"suites":[]}'
+    Set-Content -Path (Join-Path $bin105h 'npx.cmd') -Encoding ascii -Value "@echo off`r`nif exist `"%~dp0list.json`" (type `"%~dp0list.json`") else (echo NO-LIST-BESIDE 1>&2 & exit /b 1)`r`n"
+    $path105h = $env:PATH; $env:PATH = "$bin105h;$path105h"
+    try { $x105h = @(& "$S\Export-SuiteResults.ps1" -Repo $pr -Run run-P1-1 2>&1) } finally { $env:PATH = $path105h }
+    Case '105h Playwright discovery starts npx.cmd by its full path, so npx finds the files beside it' (($x105h -join ' ') -notmatch 'DISCOVERY-FAILED|NO-LIST-BESIDE') "out=$($x105h -join ' | ')"
 
     # 105c (kit item IN-20261026151817-80e7, G17.T122): a test reported under a teardown Playwright project
     # (fleet-stopping) re-run by --grep runs alone, without its dependency chain, and failed 'REFUSED: no CLI
