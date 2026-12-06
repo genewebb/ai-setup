@@ -187,7 +187,12 @@ function Get-DiscoveredTests($leg, [string[]] $Reported = @()) {
             # STREAM_PW_LIST_TIMEOUT_SECONDS (600) bounds anything else that never ends.
             # TryParse writes 0 into its [ref] on a failed parse, so it parses into its own variable.
             $limit = 600; $n = 0; if ([int]::TryParse([string]$env:STREAM_PW_LIST_TIMEOUT_SECONDS, [ref]$n) -and $n -gt 0) { $limit = $n }
-            $psi = [Diagnostics.ProcessStartInfo]::new('npx.cmd')
+            # The full path, never the bare name: cmd.exe resolves %~dp0 of a batch file started by bare name against the
+            # working directory, so npx.cmd looked for node_modules\npm\bin\npx-cli.js under the leg's project and every
+            # Playwright leg of run-G41-2 and run-G41-3 read discover: not-run.
+            $npx = @(Get-Command npx.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+            if (-not $npx.Count) { return @{ keys = @(); error = 'npx.cmd is not on PATH' } }
+            $psi = [Diagnostics.ProcessStartInfo]::new($npx[0].Source)
             $psi.ArgumentList.Add('--no'); foreach ($x in $a) { $psi.ArgumentList.Add($x) }
             $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
             $psi.StandardOutputEncoding = [Text.Encoding]::UTF8; $psi.WorkingDirectory = (Get-Location).ProviderPath

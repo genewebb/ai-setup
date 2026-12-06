@@ -1,6 +1,6 @@
 ---
 name: stream-build
-description: v0.21. Stream kit skill 3 of 5. Each cycle first takes the oldest actionable item from its inbox (.streams\inbox\stream-build.md). It runs unattended and never prompts; every decision a ticket leaves open is auto-accepted (the builder takes its own recommendation, logs it and keeps building) because the owner adjusts at manual testing. It claims ticketed tasks from .streams\tasks.json and builds each one in its own detached git worktree, with no branches and no commits. It proves RED first in that worktree, chooses and writes one test per acceptance clause plus the existing tests its change can break, records them as a runnable check, and hands off a write-set-limited patch with that record; a blind verifier subagent tries to refute it before the task is marked built. Use for /stream-build (run under /loop), /stream-build once, /stream-build status.
+description: v0.22. Stream kit skill 3 of 5. Each cycle first takes the oldest actionable item from its inbox (.streams\inbox\stream-build.md). It runs unattended and never prompts; every decision a ticket leaves open is auto-accepted (the builder takes its own recommendation, logs it and keeps building) because the owner adjusts at manual testing. It claims ticketed tasks from .streams\tasks.json and builds each one in its own detached git worktree, with no branches and no commits. It proves RED first in that worktree, chooses and writes one test per acceptance clause plus the existing tests its change can break, records them as a runnable check, and hands off a write-set-limited patch with that record; a blind verifier subagent tries to refute it before the task is marked built. Use for /stream-build (run under /loop), /stream-build once, /stream-build status.
 ---
 
 # stream-build
@@ -255,6 +255,15 @@ do the held item's work (an item). Never run them again.
      `D<U+F03A>tmpclaude...verify-run.txt` (kit item IN-20261004224625-9f42). Put this line in the verifier prompt:
      "In Bash, write Windows paths with forward slashes (`D:/tmp/...`) and quote them; never redirect to a backslash <!-- example-path -->
      path. Write scratch output only under `<scratchpad, forward slashes>`."
+   - **Bind the verifier to the builder's process rule (section Rules: stop only by recorded PID).** The verifier
+     shares the host with every other unit, and a subagent does not inherit the unit's rules. On 2026-12-05 a G48.T009
+     verifier stopped its own scratch check runs with a command-line filter (`G39.T13[23].py`) and killed five PIDs,
+     some possibly another session's check runs (kit item IN-20261205094902-305d). Put this line in the verifier
+     prompt: "Stop only processes you started, by the PID you recorded when you started them (`$p = Start-Process
+     -PassThru` then `Stop-Process -Id $p.Id`, `taskkill /PID <pid> /T`). Never stop a process by name or command-line
+     pattern: no `pkill`, `killall`, `pgrep | xargs kill`, `taskkill /IM` or `/FI`, `Stop-Process -Name`, and no
+     `Get-Process`/`Get-CimInstance` filter piped into a stop. A run you cannot stop by its PID is left to finish and
+     named in the verdict."
    - **THE BUILDER writes that file, not the verifier.** `foreman-verifier` holds Read, Glob, Grep and Bash only and
      its own contract forbids writes, so it returns the verdict text and the builder persists it verbatim. The file
      opens with one line saying the text below is the verifier's and that the builder only wrote it down, so the
