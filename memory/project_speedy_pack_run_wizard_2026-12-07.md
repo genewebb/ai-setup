@@ -23,4 +23,24 @@ Decisions (Gene, 12/07, via AskUserQuestion):
 - Python generators **retire after parity**: C# becomes the only source, with golden-file parity tests against today's generated packs.
 - Build hold = release the goal's tasks but **leave the group inactive**, so no builder claims them.
 
+Gene 12/07 21:58-22:00 (second round): order = save the 9 missing lab backups FIRST, then tasks 1-5. New lab backups go to E:\LabSeeds (D: full). Docs = all four surfaces (CrewChief Packs help 60-77 + 81, TestAuto Lab_01-07, Lucid lab diagram, published summary page). Wizard "all 3" = parallel, each pack on its own lab pair, statuses side by side. Earlier decisions confirmed unchanged.
+
+Progress 12/07 22:50: task 1 DONE (help commit speed-merchants 2f0f2f36 unpushed; Lucid lab doc pages 3+5 updated; summary artifact https://claude.ai/artifact/7TxE9keDeHu2JeaVhwFpTn slug 345a3465-17e7-4892-a751-2b19ca77ecbd, republish with final save state). Task 2 review running in a background agent and will write speedmerchants docs/planning/2026-12-07-pack-generator-port-review.md. Goal id G49 is free (G48 is the last).
+
 Related: [[project_lab_multi_release_25r4_plan_2026-12-06]], [[project_test_server_linux_speedy_v1_2026-12-01]]
+
+## Third round (Gene 2026-12-07 ~23:15 EST, AskUserQuestion)
+- Generator port = BUILD-TIME tool in the Speedy repo (golden parity, then Python retires). Wizard only picks run values from shipped packs + launches; new provider/size/release = regenerate + ship.
+- Surface = BOTH in v1: web wizard page AND chat entry ("start a new standard matching run").
+- REQ-TPL-029 amend: add BusinessRules + Iterations (CRUD) and Threads (Connect) as run values.
+- Move gen_matching*, matching_parts, gen_crud (from ai-setup work/crud-sql-source bbb213b, the byte-exact one), gen_install into speed-merchants CrewChief/packs/tools/generators first.
+- Task 2 DONE: review doc speedmerchants docs/planning/2026-12-07-pack-generator-port-review.md, commit a9726dd7 (branch bug/speed_updates_2026_12_01/genewebb). Parity: every family regenerates byte-equal.
+- Requirement conflicts to handle: FEAT-TEMPLATES-001 scope_out (generator not shipped) + REQ-TPL-029 run values (REVIEW, editable); FEAT-AI-AGENTS-001 is READY (do not edit; new target applies its contracts). DOMAIN PACKRUN unused.
+
+## Status 2026-12-07 23:50 EST: tasks 1-5 DONE (build NOT started)
+- Task 3: G49 "Pack-run wizard and C# pack generators (v1)" on board, released + FROZEN (config.json focus.frozen, backup config.json.bak-20261207-g49). Session id used: plan-g49a7c21.
+- Task 4: FEAT-PACKRUN-WIZARD-001 (NEW, REQ-PACKRUN-001..015) + FEAT-PACKGEN-PORT-001 (PORT, REQ-PACKGEN-001..007, Q-PACKGEN-001 open: port lint/catalog or pwsh) DRAFT; FEAT-TEMPLATES-001 got Q-TPL-005 (run values) + Q-TPL-006 (28 donor lab workloads vs 10 in REQ-TPL-031) ANSWERED_PENDING_APPLICATION. Commit 68537787. Validator: no new errors (35 pre-existing).
+- Task 5: docs/planning/2026-12-07-pack-run-wizard-build-plan.md (fadd9a83), 23 rows G49.T002-T036 + T099. Pushed.
+- Next for Gene: P1 move generators into speed-merchants, answer Q-PACKGEN-001, clean-session review, approve, unfreeze G49.
+
+**12/08 ~09:30 round 4 (owner chose "Add both"):** REQ-PACKRUN-016..018 (both-sides release check + repair = move SQL to app container's release; keep existing save file as .prev-<yyyyMMdd-HHmm>; step time limits + leftover process refusal). New DRAFT FEAT-LAB-UPKEEP-001 (nightly upkeep: OS, SQL image same line, Speedy parts, twins via SQL switch, off-lab copy SHA both sides; TestAuto/CrewChief out of scope - owner: interim scripts until Speedy, then they go away) and FEAT-SCHEDULER-001 (server-held schedules for ANY run kind; owner asked for it; Speedy had none, FEAT-STEP-SCHEDULE-TASK-001 scopes it out). Commits 4c3ab614 (owner answers in build plan sec 6) + d878f2df, pushed. No board rows yet for the two new features; cut after review/approval.
