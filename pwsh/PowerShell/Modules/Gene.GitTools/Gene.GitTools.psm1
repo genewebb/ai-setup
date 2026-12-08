@@ -26,7 +26,8 @@ function Ensure-OriginRemote {
     }
 }
 
-# File names that look like secrets; a commit that stages one stops (Git-QuickPush, prof git pullthenpush).
+# File names that look like secrets; a commit that stages one stops (Git-QuickPush, prof git pullthenpush),
+# except Git-QuickPush -SkipSecretCheck (prof git pushoverride), which lists them and commits.
 $script:GeneGitSensitivePatterns = @('*.env', '.env*', '*secret*', '*password*', '*credential*', '*apikey*', '*.pfx', '*.p12', '*.key')
 
 function Get-GeneGitSensitiveFiles {
@@ -40,7 +41,9 @@ function Git-QuickPush {
     [CmdletBinding()]
     param(
         [string]$Message = "Update",
-        [switch]$WhatIf
+        [switch]$WhatIf,
+        # Commit files whose names look like secrets anyway (prof git pushoverride). They are still listed.
+        [switch]$SkipSecretCheck
     )
 
     $top = (git rev-parse --show-toplevel 2>$null)
@@ -50,7 +53,8 @@ function Git-QuickPush {
 
     if ($WhatIf) {
         Write-Host "[WhatIf] Would run: git add ." -ForegroundColor Yellow
-        Write-Host "[WhatIf] Would check staged files for sensitive patterns (*.env, *secret*, *password*, etc.)" -ForegroundColor Yellow
+        if ($SkipSecretCheck) { Write-Host "[WhatIf] Would list staged files with secret-looking names and commit them anyway (override)" -ForegroundColor Yellow }
+        else { Write-Host "[WhatIf] Would check staged files for sensitive patterns (*.env, *secret*, *password*, etc.)" -ForegroundColor Yellow }
         Write-Host "[WhatIf] Would run: git commit -m `"$Message`" (if staged changes exist)" -ForegroundColor Yellow
         Write-Host "[WhatIf] Would run: git push -u origin $branch" -ForegroundColor Yellow
         return
@@ -63,10 +67,14 @@ function Git-QuickPush {
         # Guard against accidentally committing sensitive files
         $suspicious = @(Get-GeneGitSensitiveFiles -Files $staged)
 
-        if ($suspicious.Count -gt 0) {
+        if ($suspicious.Count -gt 0 -and $SkipSecretCheck) {
+            Write-Host "Override: committing $($suspicious.Count) file(s) whose names look like secrets:" -ForegroundColor Yellow
+            $suspicious | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
+        }
+        elseif ($suspicious.Count -gt 0) {
             Write-Host "Aborting: potentially sensitive files detected in staging:" -ForegroundColor Red
             $suspicious | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
-            Write-Host "Run 'git reset HEAD' to unstage, add to .gitignore, then retry." -ForegroundColor Yellow
+            Write-Host "Run 'git reset HEAD' to unstage, add to .gitignore, then retry. If the names only look like secrets, prof git pushoverride commits them." -ForegroundColor Yellow
             git restore --staged . 2>$null
             return
         }

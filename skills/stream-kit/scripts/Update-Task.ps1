@@ -123,6 +123,16 @@ trap { if ("$_" -like 'TRANSITION-REFUSED*') { Write-Output "$_"; exit 6 } else 
         & git -C $P.Repo apply -R --check --binary --whitespace=nowarn $kept 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "TRANSITION-REFUSED $($t.id): blocked -> integrated needs the kept patch to reverse-apply clean on the main tree, and it does not, so the work is not all on main" }
     }
+    # integrated>ticketed undoes only a census-held row (drain.deferCensus): its commit never happened, and the census
+    # flush reverses its patch before this call, so the entry in uncommitted.json is the proof nothing of it is in HEAD.
+    if ($To -eq 'ticketed' -and $t.state -eq 'integrated') {
+        $ucFile = Join-Path $P.Root 'uncommitted.json'
+        $held = $false
+        if (Test-Path -LiteralPath $ucFile) {
+            $held = [bool](@(Get-Content -LiteralPath $ucFile -Raw | ConvertFrom-Json | Where-Object { $_ -and [string]$_.id -eq [string]$t.id -and $_.PSObject.Properties['holdFor'] -and [string]$_.holdFor -eq 'census' }).Count)
+        }
+        if (-not $held) { throw "TRANSITION-REFUSED $($t.id): integrated -> ticketed is only for a census-held row, and uncommitted.json holds no census hold for it" }
+    }
     # An author hands a row to the builders only WITH its ticket: the builder reads artifacts.ticket, and a null there
     # left G3.T369 ticketed with nothing to build from. Refused before anything is written, so the claim survives.
     if ($To -eq 'ticketed' -and $Role -eq 'author' -and -not ($t.artifacts -and [string] $t.artifacts['ticket'])) {

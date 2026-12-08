@@ -13,3 +13,10 @@ Seen 2026-11-03 on SMVMTR1 (Synapse 1M 8T export, execution 10000321): the Poll 
 Second effect: the dead job stays "Processing" in Hangfire (#6115, on a server that no longer exists) through later restarts, and TestAuto's ScenarioDispatcher counts it ("desired: 1, running: 1, toEnqueue: 0"), so EVERY later Poll of that scenario type silently never starts. Check /hangfire/jobs/processing. Gene's fix 11/03 19:00: stop service, drop the Hangfire DB, restart; Poll then dispatched normally.
 
 **How to apply:** never redeploy/restart TestAuto while a measured workflow runs (check data.vTestAutoWorkflowExecution for Running first). A run "Running" far past its expected time: compare connex.tBatch ProcessingState on the Profisee DB with the TestAuto scenario status, then grep SystemLog_*.log under C:\Deploy\TestAuto\web\LogFiles for "stopped non-gracefully". Related: [[project_connect_test_board_2026-10-30]], [[project_crewchief_schedules_2026-11-03]].
+
+2026-12-07 (lab matching harness): a cancelled or restarted run leaves its scenario's Hangfire job in StateName
+'Processing' in queue scn-<scenario> (schema testautojobs in the harness Hangfire DB) with no live scenario server.
+ScenarioDispatcher then logs "Queue: scn-<scenario>, desired: 1, running: 1, toEnqueue: 0" and EVERY later run of that
+scenario sits Running forever without its code ever executing. Fix: cancel the stuck run, mark the orphan job Deleted
+(insert testautojobs.State 'Deleted', set Job.StateId/StateName, delete its JobQueue row), rerun. Check that log line
+first whenever a TestAuto step is Running with no log lines from the scenario itself.

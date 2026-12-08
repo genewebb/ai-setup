@@ -264,6 +264,11 @@ guard, commit with `-Message`, default "Update latest", push with upstream); `pu
 stops rather than merging; `status` fetches, then shows `git status -sb` and ahead/behind in words. The menu offers
 `(this folder)` first, then the known repos.
 
+`prof git pushoverride [<repo>] [-Message]` (Gene, 12/07) is `push` with the secret-name guard turned into a
+warning (`Git-QuickPush -SkipSecretCheck`): files whose names match the patterns are listed in yellow and committed.
+Most guard stops were names such as `SecretsHostContext.cs` with no secret in them. The guard checks names only, so
+the override checks nothing; real secrets stay out through `.gitignore`.
+
 `prof git pullthenpush [<repo>] [-Message]` (Gene, 12/04) is for a repo changed on several machines: it commits
 everything (same secret-name guard, `Get-GeneGitSensitiveFiles` in Gene.GitTools, shared with gpush), fetches, merges
 the server's commits (`git merge --no-edit @{u}`, never rebase), then pushes with upstream. A conflict stops before

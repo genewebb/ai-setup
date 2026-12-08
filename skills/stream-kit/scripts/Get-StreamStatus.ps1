@@ -829,7 +829,9 @@ $uncommittedFile = Join-Path $P.Root 'uncommitted.json'
 if (Test-Path -LiteralPath $uncommittedFile) {
     try {
         $ucRows = @(Get-Content -LiteralPath $uncommittedFile -Raw | ConvertFrom-Json | Where-Object { $_ -and $_.id })
-        foreach ($uc in $ucRows) { $flags.Add("UNCOMMITTED $($uc.id) integrated but its commit failed at $($uc.at); the next Integrate-Patch drain retries it") }
+        foreach ($uc in $ucRows) {
+            if ($uc.PSObject.Properties['holdFor'] -and [string]$uc.holdFor -eq 'census') { $flags.Add("CENSUS-HELD $($uc.id) integrated, commit waits for the drain's census flush (since $($uc.at))"); continue }
+            $flags.Add("UNCOMMITTED $($uc.id) integrated but its commit failed at $($uc.at); the next Integrate-Patch drain retries it") }
     } catch { $flags.Add("UNCOMMITTED marker file $uncommittedFile cannot be read: $(("$_" -split "`n")[0])") }
 }
 $mainLock = Get-MainTreeLockState $P

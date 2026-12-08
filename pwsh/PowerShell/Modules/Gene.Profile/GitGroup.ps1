@@ -10,6 +10,7 @@ $script:ProfGitVerbs = [ordered]@{
     new    = 'Switch to a branch by name (asks for the name; makes the branch when it does not exist yet)'
     switch = 'Check the repo, pick a branch (here or on the server), switch to it and pull it'
     pullthenpush = 'Commit your changes, merge in the server''s new commits, then push (a merge conflict opens in VS Code)'
+    pushoverride = 'Same as push, but commits files whose names only look like secrets (*secret*, *.key ...) instead of stopping'
 }
 $script:ProfGitDetails = @{
     status = @(
@@ -19,8 +20,8 @@ $script:ProfGitDetails = @{
     )
     push   = @(
         'The gpush you know: stages everything under this folder (git add .), stops if a staged file looks like a',
-        'secret (*.env, *secret*, *.key ...), commits with -Message (default "Update latest") when anything is',
-        'staged, then pushes the current branch to origin (setting the upstream on the first push).',
+        'secret (*.env, *secret*, *.key ...; prof git pushoverride commits them), commits with -Message (default',
+        '"Update latest") when anything is staged, then pushes the current branch to origin (setting the upstream on the first push).',
         'gpush itself still works. The PowerShell and SQL scripts folders are repos here too: prof git push',
         'PowershellScripts replaces pps, prof git push SqlScripts replaces psql.'
     )
@@ -51,6 +52,12 @@ $script:ProfGitDetails = @{
         'then run prof git pullthenpush again: it stages the resolved files, finishes the merge and pushes.',
         'Files that still hold conflict markers are opened again and nothing is pushed. To give up: git merge --abort.'
     )
+    pushoverride = @(
+        'For when prof git push stops on a file name such as SecretsHostContext.cs or crewchief-secrets.md that holds',
+        'no secret. It does everything push does, but the secret-name guard only lists the matching files (in yellow)',
+        'and commits them. It checks names only, never contents: look at the list before you run it, and keep real',
+        'secrets out with .gitignore.'
+    )
 }
 $script:ProfGitUsage = @{
     status = 'prof git status [<repo>] [-WhatIf]'
@@ -60,6 +67,7 @@ $script:ProfGitUsage = @{
     new    = 'prof git new [<repo>] -Branch <name> [-WhatIf]'
     switch = 'prof git switch [<repo>] [-Branch <name>] [-WhatIf]'
     pullthenpush = 'prof git pullthenpush [<repo>] [-Message <text>] [-WhatIf]'
+    pushoverride = 'prof git pushoverride [<repo>] [-Message <text>] [-WhatIf]'
 }
 
 $script:ProfGroups['git'] = [pscustomobject]@{
@@ -155,6 +163,17 @@ function Invoke-GeneProfGitStatus {
 
 function Invoke-GeneProfGitPush {
     param([string]$Repo, [string]$Message, [switch]$WhatIf)
+    Invoke-GeneGitPushCore -Repo $Repo -Message $Message -WhatIf:$WhatIf
+}
+
+function Invoke-GeneProfGitPushoverride {
+    param([string]$Repo, [string]$Message, [switch]$WhatIf)
+    Invoke-GeneGitPushCore -Repo $Repo -Message $Message -WhatIf:$WhatIf -SkipSecretCheck
+}
+
+function Invoke-GeneGitPushCore {
+    <# prof git push and pushoverride: -SkipSecretCheck commits secret-looking file names (listed) instead of stopping. #>
+    param([string]$Repo, [string]$Message, [switch]$WhatIf, [switch]$SkipSecretCheck)
     $top = Enter-GeneGitRepo -Repo $Repo
     # Check against the server first, so "behind" and "nothing to do" are said plainly instead of as git's push rejection.
     $sync = Get-GeneGitSync $top
@@ -176,7 +195,7 @@ function Invoke-GeneProfGitPush {
     # Git-QuickPush runs plain git, so trust every folder through git's environment config for this one call.
     $saved = @{}; foreach ($n in 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
     $env:GIT_CONFIG_COUNT = '1'; $env:GIT_CONFIG_KEY_0 = 'safe.directory'; $env:GIT_CONFIG_VALUE_0 = '*'
-    try { Git-QuickPush -Message $(if ($Message) { $Message } else { 'Update latest' }) -WhatIf:$WhatIf }
+    try { Git-QuickPush -Message $(if ($Message) { $Message } else { 'Update latest' }) -WhatIf:$WhatIf -SkipSecretCheck:$SkipSecretCheck }
     finally { foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) } }
 }
 
@@ -387,7 +406,7 @@ function Read-GeneGitMenuParams {
     if (-not $r) { return $null }
     if ($r.Name -eq '(type a folder)') { $p.Repo = ([string](Read-GeneText -Reader $Reader -Prompt 'Repo folder')).Trim(); if (-not $p.Repo) { return $null } }
     elseif ($r.Name -ne '(this folder)') { $p.Repo = $r.Name }
-    if ($Verb -in 'push', 'pullthenpush') {
+    if ($Verb -in 'push', 'pullthenpush', 'pushoverride') {
         $m = ([string](Read-GeneText -Reader $Reader -Prompt 'Commit message (Enter = Update latest)')).Trim()
         if ($m) { $p.Message = $m }
     }
@@ -395,6 +414,6 @@ function Read-GeneGitMenuParams {
         $p.Branch = ([string](Read-GeneText -Reader $Reader -Prompt 'Branch name')).Trim()
         if (-not $p.Branch) { return $null }
     }
-    if ($Verb -in 'push', 'pull', 'main', 'new', 'switch', 'pullthenpush' -and (Read-GeneYesNo -Question 'Dry run only (-WhatIf)?' -Reader $Reader)) { $p.WhatIf = $true }
+    if ($Verb -in 'push', 'pull', 'main', 'new', 'switch', 'pullthenpush', 'pushoverride' -and (Read-GeneYesNo -Question 'Dry run only (-WhatIf)?' -Reader $Reader)) { $p.WhatIf = $true }
     return $p
 }

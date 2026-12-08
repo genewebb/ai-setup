@@ -202,8 +202,21 @@ function Get-ActionableInboxItems($doc) {
         $held = [Collections.Generic.HashSet[string]]::new()
         foreach ($t in $doc.tasks) { if ($t.claim -and (Test-ClaimLive $t)) { [void]$held.Add([string]$t.id) } }
         if ($held.Count) { $open = @($open | Where-Object { -not $_.task -or -not $held.Contains([string]$_.task) }) }
+        # A row another live inbox item works on (taken, or held until its condition) waits too: two build units took
+        # two items naming one row a second apart, and the second could do nothing once the first claimed it (kit item
+        # IN-20261207092804-3318).
+        $open = @($open | Where-Object { -not (Test-RowHeldByOtherItem $_) })
     }
     $open
+}
+
+# True when the item names a row that a live inbox hold other than this item works on (lib Inbox.ps1 Get-InboxHeldRows,
+# the rule Claim-Task.ps1 skips rows by), read fresh on every call so a take a second ago counts.
+function Test-RowHeldByOtherItem($Item) {
+    $tid = [string]$Item.task
+    if (-not $tid -or $tid -eq '-') { return $false }
+    $busy = Get-InboxHeldRows $P
+    $busy.Contains($tid) -and -not ([string]$busy[$tid]).StartsWith("$($Item.id) ")
 }
 
 function Get-WorkGate {
@@ -448,6 +461,11 @@ function Get-TimedGate($doc) {
         if ($cl.ids.Count -and -not $bo) { $script:timedWhy = @(); return "built $($cl.ids.Count) ($($cl.ids[0])) focus $($cl.focusGroup) ($($cl.focusSource))" }
         $integrating = @($doc.groups | Where-Object { [string]$_.state -eq 'integrating' } | ForEach-Object { [string]$_.id })
         if ($integrating.Count -and -not $bo) { $script:timedWhy = @(); return "group $($integrating -join ', ') integrating (suites, fix tasks, close)" }
+        # A census hold (drain.deferCensus) whose successor never graded with the census strands its commit; the drain
+        # start flushes it, so the holds alone launch a unit.
+        $censusHeld = @()
+        try { $ucf = Join-Path $P.Root 'uncommitted.json'; if (Test-Path -LiteralPath $ucf) { $censusHeld = @(Get-Content -LiteralPath $ucf -Raw | ConvertFrom-Json | Where-Object { $_ -and $_.PSObject.Properties['holdFor'] -and [string]$_.holdFor -eq 'census' } | ForEach-Object { [string]$_.id }) } } catch { }
+        if ($censusHeld.Count -and -not $bo) { $script:timedWhy = @(); return "census hold $($censusHeld.Count) ($($censusHeld -join ', ')) waits for a flush" }
         if ($bo) { $why.Add("$($bo.id) held by $($bo.by) until $(Format-Local $bo.until): built rows and integrating groups wait for it") }
         if (Test-IntegratorLock $P $stableSession) {
             $beat = $null
@@ -678,6 +696,7 @@ function Get-RowArtifact($Row, [string] $Name) { $a = Get-RowField $Row 'artifac
 # Takes the oldest actionable item in the unit's name. ALREADY (exit 8: another unit took it first) moves to the next.
 function Reserve-InboxItem([string] $Session, $doc) {
     foreach ($it in @(Get-ActionableInboxItems $doc)) {
+        if (Test-RowHeldByOtherItem $it) { continue }
         $r = Invoke-KitScript 'Set-InboxItem.ps1' @{ Repo = $Repo; Skill = $inboxSkill; Id = [string]$it.id; Status = 'taken'; By = $Session; Note = 'taken by the runner for this unit (pre-stage)' }
         if ($r.Code -eq 0) { return $it }
     }
@@ -892,6 +911,18 @@ function Invoke-PreStageGuarded([string] $Session) {
         return $g
     }
     foreach ($l in $ps.lines) { $lines.Add($l) }
+    # A pre-stage that claimed a row and launches no unit must not keep the claim: the WORKTREE-FAILED bounce returned
+    # with the row still building under a session no unit would ever run, and two root rows sat unclaimable for the
+    # build limit (kit item IN-20261208000200-3ca2). A path that already released (the RED bounce) frees nothing here.
+    if (-not $ps.packet -and $ps.task) {
+        foreach ($try in 1..2) {
+            try { foreach ($f in @(Clear-SessionClaims $P $Session $runnerId "released by the runner: pre-stage of $Session launched no unit")) { $lines.Add("RELEASED $f") }; break }
+            catch {
+                $lines.Add("RELEASE-FAILED $Session (try $try of 2) : $(("$_" -split "`n")[0])")
+                if ($try -lt 2) { Start-Sleep -Milliseconds (Get-Random -Minimum 500 -Maximum 3000) }
+            }
+        }
+    }
     if ($ps.bounce) {
         $lines.Add($ps.bounce)
         $state.runs++; $state.status = "bounced $($ps.task) at $(Get-Now)"; Write-RunnerState $state
@@ -1571,6 +1602,11 @@ $wakeForce = $false
 $envSeconds = { param([string] $Name, [int] $Default) $v = [Environment]::GetEnvironmentVariable($Name); $n = 0; if ([int]::TryParse([string]$v, [ref]$n) -and $n -ge 0) { $n } else { $Default } }
 $startJitter = & $envSeconds 'STREAM_RUNNER_START_JITTER_SECONDS' 30
 $busyRetryMax = & $envSeconds 'STREAM_RUNNER_BUSY_RETRY_SECONDS' 30
+# A "busy" pre-stage that never clears (a file a leftover process keeps open) is not contention: G45.T024 looped 13
+# times in 18 min on 2026-12-08 with no backoff. Past this many busy pre-stages in a row it counts as a failed run.
+$busyStreakMax = & $envSeconds 'STREAM_RUNNER_BUSY_MAX' 5
+$busyStreak = 0
+$preStageLog = Join-Path $P.Root 'logs\runner\prestage.log'
 # A -Live unit's transcript is read every STREAM_RUNNER_QUOTA_CHECK_SECONDS (10) for a usage-limit rejection.
 $quotaCheckSeconds = [Math]::Max(1, (& $envSeconds 'STREAM_RUNNER_QUOTA_CHECK_SECONDS' 10))
 # The code this process loaded; a later publish changes the files but not this process (kit item IN-20261129031230-25f8).
@@ -1728,6 +1764,19 @@ while ($true) {
         $state.status = "pre-staging $session (claim, worktree, RED check)"; Write-RunnerState $state
         $pre = Invoke-PreStageGuarded $session
         foreach ($l in $pre.Lines) { "$(Get-TabNow) $l" }
+        # The console line is gone once the tab scrolls; the file lets another session read why a pre-stage failed.
+        if ($pre.Lines.Count) {
+            try { Add-Content -LiteralPath $preStageLog -Value @($pre.Lines | ForEach-Object { "$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) $runnerId $_" }) -Encoding utf8 } catch { }
+        }
+        if ($pre.Busy) {
+            $busyStreak++
+            if ($busyStreakMax -gt 0 -and $busyStreak -ge $busyStreakMax) {
+                $pre.Busy = $false
+                $pre.Failed = "$($pre.Failed) (busy $busyStreak times in a row: counted as a failed run)"
+                try { Add-Content -LiteralPath $preStageLog -Value "$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) $runnerId BUSY-LIMIT $busyStreak : $($pre.Failed)" -Encoding utf8 } catch { }
+                $busyStreak = 0
+            }
+        } else { $busyStreak = 0 }
         # A NONE claim in the pre-stage left an idle beat for this new session id, which never becomes a unit, so it
         # counted as one more live session for the role's whole limit; the runner state file is this runner's liveness.
         if (-not $pre.Packet) { Clear-IdleBeat $P $session }

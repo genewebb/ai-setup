@@ -116,6 +116,90 @@ function Get-HoldState([string] $Id) {
 function Get-PatchPaths([string] $PatchPath) {
     @(Get-Content -LiteralPath $PatchPath | ForEach-Object { if ($_ -match '^diff --git a/(.+) b/(.+)$') { $Matches[1]; $Matches[2] } } | Sort-Object -Unique)
 }
+# CENSUS FLUSH (kit item IN-20261206192015-6839): census-held rows sit applied and uncommitted on main. One census run
+# judges them all against a baseline taken with them reversed out. Green commits each held row on its own paths; red
+# re-applies them oldest first with a census after each, and the first row that brings a new census id goes back to
+# ticketed with every held row after it. The caller holds the main-tree lock. Pushes HEAD when it committed a row.
+function Invoke-CensusFlush {
+    $held = @(Read-UncommittedRows | Where-Object { $_.PSObject.Properties['holdFor'] -and [string]$_.holdFor -eq 'census' -and [string]$_.patch -and (Test-Path -LiteralPath ([string]$_.patch)) })
+    if (-not $held.Count) { return }
+    $cCfg = (Get-StreamConfig $P)['census']
+    $cScript = if ($cCfg -is [Collections.IDictionary] -and $cCfg['script']) { [string]$cCfg['script'] } else { '' }
+    if ($cScript -and -not [IO.Path]::IsPathRooted($cScript)) { $cScript = Join-Path $Repo $cScript }
+    $runCensus = { @(& pwsh -NoProfile -NonInteractive -File $cScript -Root $Repo 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match '^FAIL\s+([^\s:]+)' } | ForEach-Object { $Matches[1] }) }
+    $keep = @($held); $back = @(); $culpritRed = @()
+    if ($cScript -and (Test-Path -LiteralPath $cScript)) {
+        for ($i = $held.Count - 1; $i -ge 0; $i--) { [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', [string]$held[$i].patch)) }
+        $baseFails = @(& $runCensus)
+        foreach ($h in $held) { [void](Invoke-Git $Repo @('apply', '--binary', '--whitespace=nowarn', [string]$h.patch)) }
+        $newFails = @(& $runCensus | Where-Object { $baseFails -notcontains $_ })
+        "CENSUS-FLUSH $($held.Count) held row(s): $(if ($newFails.Count) { "red $($newFails -join ',')" } else { 'green' })"
+        if ($newFails.Count) {
+            for ($i = $held.Count - 1; $i -ge 0; $i--) { [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', [string]$held[$i].patch)) }
+            $keep = @()
+            for ($i = 0; $i -lt $held.Count; $i++) {
+                [void](Invoke-Git $Repo @('apply', '--binary', '--whitespace=nowarn', [string]$held[$i].patch))
+                $culpritRed = @(& $runCensus | Where-Object { $baseFails -notcontains $_ })
+                if ($culpritRed.Count) {
+                    [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', [string]$held[$i].patch))
+                    $back = @($held[$i..($held.Count - 1)]); break
+                }
+                $keep += $held[$i]
+            }
+        }
+    }
+    # The guarded integrated>ticketed edge needs the census-hold entry, so the state moves before the entry goes.
+    for ($j = 0; $j -lt $back.Count; $j++) {
+        $bid = [string]$back[$j].id
+        $why = if ($j -eq 0) { "integrate: census $($culpritRed -join ',') red only with this patch (census flush; patch reversed)" } else { "integrate: reversed with census-held $([string]$back[0].id), held before it (census flush; patch kept)" }
+        & $update -Repo $Repo -Task $bid -Role integrate -Session $Session -To ticketed -Note $why | Out-Null
+        Add-Decision $P $Session "census flush: $bid back to ticketed: $why"
+        "REVERSED $bid (census flush)"
+    }
+    $policy = Get-IntegrateGitPolicy $Repo
+    $rest = @(Read-UncommittedRows | Where-Object { [string]$_.id -notin @(@($held) | ForEach-Object { [string]$_.id }) })
+    $flushed = @()
+    foreach ($h in $keep) {
+        $hid = [string]$h.id
+        $hPaths = @(Select-RepoContentPaths @(Get-PatchPaths ([string]$h.patch)))
+        if (-not $hPaths.Count) { "UNCOMMITTED-CLEARED $hid (every patch path is under .streams)"; continue }
+        if (-not $policy.Commit) { $rest += [pscustomobject]@{ id = $hid; patch = [string]$h.patch; at = $h.at; why = "census flush green; commit skipped: $($policy.Why)" }; "UNCOMMITTED $hid (census flush green; $($policy.Why))"; continue }
+        $hRow = @($doc.tasks | Where-Object { [string]$_.id -eq $hid }) | Select-Object -First 1
+        try {
+            Invoke-GitLockRetry $P $Session $Repo {
+                [void](Invoke-Git $Repo (@('add', '-A', '-f', '--') + $hPaths))
+                [void](Invoke-Git $Repo (@('commit', '-q', '-m', "${hid}: $(if ($hRow) { $hRow.title })", '-m', "Integrated by stream-integrate ($Session); grader PASS on main, census once per drain green.", '-m', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>', '--') + $hPaths))
+            }
+            $hSha = (Invoke-Git $Repo @('rev-parse', '--short', 'HEAD')) | Select-Object -First 1
+            Add-Decision $P $Session "census flush committed $hid as $hSha"
+            "COMMITTED $hid $hSha (census flush)"; $flushed += $hid
+        } catch {
+            $rest += [pscustomobject]@{ id = $hid; patch = [string]$h.patch; at = $h.at; why = $_.Exception.Message }
+            "UNCOMMITTED $hid (census flush commit failed; retried at the next drain)"
+        }
+    }
+    Write-UncommittedRows $rest
+    # A flush may be the drain's last commit (the successor bounced), so it pushes its own commits as the single and
+    # batch paths do; a later row commit pushes HEAD again, which is a no-op fast-forward. A failed push is reported only.
+    $fRef = $PushRef
+    if ($fRef -eq '<profile>') { $fRef = Resolve-StreamPushRef $Repo $policy.PushRef }
+    if ($flushed.Count -and $fRef -and (@(& git -C $Repo remote 2>$null) -contains 'origin')) {
+        $fSha = (Invoke-Git $Repo @('rev-parse', '--short', 'HEAD')) | Select-Object -First 1
+        if (-not $policy.Push) {
+            Add-Decision $P $Session "push of $fSha to origin $fRef skipped: Push is not allowed ($($policy.Why))"
+            "PUSH SKIPPED CENSUS-FLUSH $($flushed -join ',') $fSha (git policy: $($policy.Why))"
+        } else {
+            try {
+                [void](Invoke-Git $Repo @('push', 'origin', "HEAD:$fRef"))
+                Add-Decision $P $Session "pushed $fSha to origin $fRef (census flush)"
+                "PUSHED CENSUS-FLUSH $($flushed -join ',') $fSha -> $fRef"
+            } catch {
+                Add-Decision $P $Session "push of $fSha to origin $fRef failed (commits stand, integration unaffected): $($_.Exception.Message)"
+                "PUSH FAILED CENSUS-FLUSH $($flushed -join ',') $fSha (committed; integration unaffected)"
+            }
+        }
+    }
+}
 if (-not $NoCommit) {
     $pendingCommits = @(Read-UncommittedRows)
     if ($pendingCommits.Count) {
@@ -124,6 +208,8 @@ if (-not $NoCommit) {
         foreach ($uc in $pendingCommits) {
             $ucId = [string]$uc.id; $ucPatch = [string]$uc.patch
             $ucHold = if ($uc.PSObject.Properties['holdFor']) { [string]$uc.holdFor } else { '' }
+            # A census hold (drain.deferCensus) waits for the drain's census flush, never for a row's state.
+            if ($ucHold -eq 'census') { $keepRows += $uc; "CENSUS-HELD $ucId (waits for the census flush of this drain)"; continue }
             if ($ucHold -and (Get-HoldState $ucHold) -notin @('integrated', 'done')) { $keepRows += $uc; "HELD-COMMIT $ucId (co-lands with $ucHold, which is not integrated)"; continue }
             if (-not $retryPolicy.Commit) { $keepRows += $uc; "UNCOMMITTED $ucId (retry skipped: $($retryPolicy.Why))"; continue }
             if (-not $ucPatch -or -not (Test-Path -LiteralPath $ucPatch)) { $keepRows += $uc; "UNCOMMITTED $ucId (retry skipped: patch $ucPatch not found)"; continue }
@@ -199,7 +285,14 @@ foreach ($m in $inPlace) {
     "INTEGRATED $($m.id) (in place)$(if ($drift.Count) { ' CHANGED SINCE HAND-OFF' })"
 }
 $t = @($ready | Where-Object { $_.kind -in @('code', 'docs', 'mockup') -and -not (Test-InPlaceWriteSet $_.writeSet) -and (Test-DepsAt $doc $_ @('integrated', 'done')) }) | Select-Object -First 1
-if (-not $t) { if (-not ($inPlaceMockups.Count + $inPlace.Count)) { 'NONE' }; exit 0 }
+if (-not $t) {
+    # Nothing drainable: census-held rows left by a successor that bounced are flushed now.
+    if (-not $NoCommit -and @(Read-UncommittedRows | Where-Object { $_.PSObject.Properties['holdFor'] -and [string]$_.holdFor -eq 'census' }).Count) {
+        $flushLock = Enter-MainTreeLock $P 'integrate census flush' 600
+        if ($flushLock) { try { Invoke-CensusFlush } finally { $flushLock.Dispose() } } else { "RETRY census flush (main tree busy: $(Get-MainTreeLockHolder $P))" }
+    }
+    if (-not ($inPlaceMockups.Count + $inPlace.Count)) { 'NONE' }; exit 0
+}
 
 # A row with neither a builder's check nor an author's grader cannot be verified on main (stream-integrate A3, owner
 # rulings IN-20261002160453-ce2a and IN-20261002160643-741d), so it is bounced BEFORE the apply. On 2026-10-03
@@ -261,7 +354,8 @@ function Write-StepTime([string] $Id, [string] $Step, [string] $Detail = '') {
     Write-Host $line
 }
 # BATCH DRAIN (kit item IN-20261106155331-d772, design in its evidence file): with config drain.batchMax N > 1, up to N
-# ready rows whose patches touch disjoint paths, apply alone on main, and touch no id register or composition file are
+# ready rows whose patches touch disjoint paths (a composition file may be shared when the batch still applies as one),
+# apply alone on main, and touch no id register are
 # applied as ONE combined patch and graded row by row on it, the census once on the last grade; all green commits each
 # row's own paths and pushes once. Any red reverses the whole batch, writes no row state, and the first row drains
 # singly below, so its own grade decides as without a batch. The default, 1, never enters this branch.
@@ -284,9 +378,20 @@ if ($batchMax -gt 1) {
         if ($cp -and $bRedMap.ContainsKey([string]$c.id) -and (Test-Path -LiteralPath $cp -PathType Leaf) -and $bRedMap[[string]$c.id] -eq (Get-FileHash -LiteralPath $cp -Algorithm SHA256).Hash) { if (-not $bRows.Count) { break } else { continue } }
         if (((Get-Field $c 'artifacts', 'check') -or (Get-Field $c 'artifacts', 'grader')) -and $cp -and (Test-Path -LiteralPath $cp -PathType Leaf) -and -not @(Get-DependencyBaseDrift $P $doc $c | Where-Object { $_ }).Count) {
             $cps = @(Get-PatchPaths $cp | Where-Object { $_ })
-            if ($cps.Count -and -not @($cps | Where-Object { $_ -match $script:AllocatorFileRx -or $_ -match $script:CompositionFileRx -or $bSeen.Contains($_) }).Count) {
+            # A composition file may be shared by batch rows (ORDERED-BY-MERGE): the row joins only when the batch so
+            # far plus its patch still applies as one; an id register never joins (ID-CLASH needs the single drain).
+            if ($cps.Count -and -not @($cps | Where-Object { $_ -match $script:AllocatorFileRx -or ($bSeen.Contains($_) -and $_ -notmatch $script:CompositionFileRx) }).Count) {
                 & git -C $Repo apply --check --binary --whitespace=nowarn $cp 2>&1 | Out-Null
                 if ($LASTEXITCODE -eq 0 -and -not @(Get-AllocatorDuplicates $Repo $cp | Where-Object { $_ }).Count) { $ok = $true }
+                if ($ok -and @($cps | Where-Object { $bSeen.Contains($_) }).Count) {
+                    $trial = Join-Path $P.Patches "batch-trial-$PID.patch"
+                    $tsb = [Text.StringBuilder]::new()
+                    foreach ($tp in @(@($bRows | ForEach-Object { $bPatch[[string]$_.id] }) + $cp)) { $ttxt = [IO.File]::ReadAllText($tp); [void]$tsb.Append($ttxt); if (-not $ttxt.EndsWith("`n")) { [void]$tsb.Append("`n") } }
+                    [IO.File]::WriteAllText($trial, $tsb.ToString())
+                    & git -C $Repo apply --check --binary --whitespace=nowarn $trial 2>&1 | Out-Null
+                    if ($LASTEXITCODE -ne 0) { $ok = $false }
+                    Remove-Item -LiteralPath $trial -Force -ErrorAction SilentlyContinue
+                }
             }
         }
         # The first ready row must itself qualify, so a batch never lands a row ahead of one priority puts before it.
@@ -345,6 +450,117 @@ if ($batchMax -gt 1) {
         $bLock.Dispose()
         Write-StepTime $bId 'apply'
         $redId = ''
+        # BATCH LANES (kit item IN-20261206201822-cb39, design .streams\inbox\evidence\IN-20261206194823-c1a9.lanes-design.md):
+        # with drain.batchLanes N > 1 the rows are graded at once, lane 1 on main and lanes 2..N each in a detached
+        # worktree of main as graded (HEAD + the dirty diff + main's untracked files). A row whose check or grader needs
+        # docker, bash, a browser or a perf host, and the last row (it carries the census), stay in lane 1. The red row
+        # named is the lowest batch index whatever lane finished first, so BATCH-RED stays the same as a serial grade.
+        $bLanes = 1; if ($drainCfg -is [Collections.IDictionary] -and $drainCfg['batchLanes']) { $bLanes = [Math]::Max(1, [Math]::Min(8, [int]$drainCfg['batchLanes'])) }
+        $bRc = @{}
+        $laneOf = @{}
+        $lane1 = [Collections.Generic.List[int]]::new()
+        $lanesRun = @(); $laneTrees = [Collections.Generic.List[string]]::new(); $laneDiff = $null
+        if ($bLanes -gt 1 -and $bRows.Count -ge 2) {
+            $serialRx = 'docker|\bbash\b|Tests\.Browser|Tests\.E2E|playwright|Perf'
+            $freeIdx = [Collections.Generic.List[int]]::new()
+            for ($i = 0; $i -lt $bRows.Count; $i++) {
+                $rText = ''
+                foreach ($art in @('check', 'grader')) {
+                    $ap = [string](Get-Field $bRows[$i] 'artifacts', $art)
+                    if ($ap) { if (-not [IO.Path]::IsPathRooted($ap)) { $ap = Join-Path $Repo $ap }; if (Test-Path -LiteralPath $ap -PathType Leaf) { $rText += [IO.File]::ReadAllText($ap) } }
+                }
+                if ($i -eq $bRows.Count - 1 -or $rText -match $serialRx) { $lane1.Add($i) } else { $freeIdx.Add($i) }
+            }
+            $laneCount = [Math]::Min($bLanes, $freeIdx.Count + 1)
+            $buckets = @(1..$laneCount | ForEach-Object { , [Collections.Generic.List[int]]::new() })
+            $k = 1
+            foreach ($i in $freeIdx) { if ($laneCount -gt 1) { $buckets[(($k - 1) % ($laneCount - 1)) + 1].Add($i); $k++ } else { $lane1.Add($i) } }
+            $wtBase = "$(Get-StreamWorktreeRoot $Repo)-scratch"
+            $laneDiff = Join-Path $P.Patches "$bId.lanes.diff"
+            # --output keeps the diff's bytes: a pipeline through PowerShell rewrites line ends and breaks the apply.
+            $null = git -C $Repo diff HEAD --binary --output=$laneDiff
+            $mainUntracked = @(& git -C $Repo ls-files --others --exclude-standard 2>$null | Where-Object { $_ })
+            try {
+                for ($n = 1; $n -lt $laneCount; $n++) {
+                    if (-not $buckets[$n].Count) { continue }
+                    $laneTree = Join-Path $wtBase "$bId-lane$($n + 1)-$PID"
+                    $null = git -C $Repo worktree add --detach $laneTree HEAD 2>&1
+                    if (Test-Path -LiteralPath $laneTree) { $laneTrees.Add($laneTree) }
+                    if ($LASTEXITCODE -ne 0) { throw "lane $($n + 1): git worktree add failed at $laneTree" }
+                    if ((Get-Item -LiteralPath $laneDiff).Length -gt 0) {
+                        $null = git -C $laneTree apply --binary --whitespace=nowarn $laneDiff 2>&1
+                        if ($LASTEXITCODE -ne 0) { throw "lane $($n + 1): the dirty diff of main does not apply on its HEAD" }
+                    }
+                    foreach ($u in $mainUntracked) {
+                        $us = Join-Path $Repo $u; $ud = Join-Path $laneTree $u
+                        if ((Test-Path -LiteralPath $us -PathType Leaf) -and -not (Test-Path -LiteralPath $ud)) {
+                            New-Item -ItemType Directory -Path (Split-Path $ud) -Force | Out-Null
+                            try { Copy-Item -LiteralPath $us -Destination $ud -Force -ErrorAction Stop } catch { }
+                        }
+                    }
+                    foreach ($i in $buckets[$n]) {
+                        $rid = [string]$bRows[$i].id; $laneOf[$rid] = $n + 1
+                        $lOut = Join-Path $P.Patches "$bId-lane$($n + 1)-$rid.out.txt"
+                        $argsList = @('-NoProfile', '-NonInteractive', '-File', "$PSScriptRoot\Invoke-Grader.ps1", '-Repo', $Repo, '-Task', $rid, '-Root', $laneTree, '-Label', "lane$($n + 1)", '-BeatSession', $Session, '-NoCensus')
+                        $lanesRun += [pscustomobject]@{ n = $n + 1; i = $i; id = $rid; args = $argsList; out = $lOut; proc = $null }
+                    }
+                }
+                # One process per lane at a time: a lane grades its rows in order, the lanes run beside each other.
+                $byLane = @($lanesRun | Group-Object n)
+                $active = @{}
+                foreach ($g in $byLane) { $active[$g.Name] = [Collections.Generic.Queue[object]]::new([object[]]@($g.Group)) }
+                $startNext = {
+                    param($q)
+                    if ($q.Count) {
+                        $e = $q.Dequeue()
+                        $e.proc = Start-Process pwsh -ArgumentList $e.args -PassThru -NoNewWindow -RedirectStandardOutput $e.out -RedirectStandardError "$($e.out).err"
+                        $null = $e.proc.Handle
+                        $e
+                    }
+                }
+                $running = @{}
+                foreach ($key in @($active.Keys)) { $e = & $startNext $active[$key]; if ($e) { $running[$key] = $e } }
+                $lineParts = @("1:" + ((@($lane1 | ForEach-Object { [string]$bRows[$_].id })) -join ','))
+                foreach ($g in $byLane) { $lineParts += "$($g.Name):" + ((@($g.Group | ForEach-Object { $_.id })) -join ',') }
+                "BATCH-LANES $laneCount $($lineParts -join ' ')"
+                Write-StepTime $bId 'lanes' ($lineParts -join ' ')
+                # Lane 1 grades on main in this process while the other lanes run.
+                foreach ($i in $lane1) {
+                    $rid = [string]$bRows[$i].id; $laneOf[$rid] = 1
+                    Write-AtomicText (Join-Path $P.Root 'main-pending.json') (@{ task = $rid; patch = $combined; at = (Get-Now) } | ConvertTo-Json)
+                    try {
+                        if ($i -lt $bRows.Count - 1) { $null = @(& "$PSScriptRoot\Invoke-Grader.ps1" -Repo $Repo -Task $rid -Root $Repo -Label main -BeatSession $Session -NoCensus); $rc = $LASTEXITCODE }
+                        else { $null = @(& "$PSScriptRoot\Invoke-Grader.ps1" -Repo $Repo -Task $rid -Root $Repo -Label main -BeatSession $Session -CensusPaths $union); $rc = $LASTEXITCODE }
+                    } catch { $rc = -1 }
+                    $bRc[$i] = $rc
+                    Write-StepTime $bId "grader $rid" "lane 1 exit $rc"
+                }
+                while ($running.Count) {
+                    foreach ($key in @($running.Keys)) {
+                        $e = $running[$key]
+                        if (-not $e.proc.WaitForExit(500)) { continue }
+                        $e.proc.WaitForExit()
+                        $rc = $e.proc.ExitCode; if ($null -eq $rc) { $rc = -1 }
+                        $bRc[$e.i] = [int]$rc
+                        Write-StepTime $bId "grader $($e.id)" "lane $($e.n) exit $rc"
+                        $nx = & $startNext $active[$key]
+                        if ($nx) { $running[$key] = $nx } else { $running.Remove($key) }
+                    }
+                }
+            } catch {
+                Add-Decision $P $Session "batch $bId lanes failed ($($_.Exception.Message)); every row not graded counts red"
+            } finally {
+                foreach ($e in $lanesRun) {
+                    if ($e.proc -and -not $e.proc.HasExited) { Stop-Process -Id $e.proc.Id -Force -ErrorAction SilentlyContinue }
+                    Remove-Item -LiteralPath $e.out, "$($e.out).err" -Force -ErrorAction SilentlyContinue
+                }
+                foreach ($lt in $laneTrees) { $null = git -C $Repo worktree remove --force $lt 2>&1 }
+                if ($laneDiff) { Remove-Item -LiteralPath $laneDiff -Force -ErrorAction SilentlyContinue }
+            }
+            # A row no lane graded (a lane that failed to lay its tree) counts red, like a grader that wrote no exit.
+            for ($i = 0; $i -lt $bRows.Count; $i++) { if (-not $bRc.ContainsKey($i)) { $bRc[$i] = -1 } }
+            for ($i = 0; $i -lt $bRows.Count; $i++) { if ($bRc[$i] -ne 0) { $redId = [string]$bRows[$i].id; break } }
+        } else {
         for ($i = 0; $i -lt $bRows.Count; $i++) {
             $r = $bRows[$i]; $rid = [string]$r.id
             # Get-GradePendingPatch honors the marker only for the task the main-grader lock names, so it is rewritten
@@ -356,6 +572,7 @@ if ($batchMax -gt 1) {
             } catch { $rc = -1 }
             Write-StepTime $bId "grader $rid" "exit $rc"
             if ($rc -ne 0) { $redId = $rid; break }
+        }
         }
         if (-not (Test-IntegratorLock $P $Session)) {
             $revLock = Enter-MainTreeLock $P "integrate $bId reverse" 600
@@ -390,11 +607,17 @@ if ($batchMax -gt 1) {
                 $landed.Add($r); "INTEGRATED $($r.id)"
             }
             $script:appliedPatch = $null
-            # A row whose state write was refused must not keep code on main: its own patch comes off (paths are disjoint).
+            # A row whose state write was refused must not keep code on main: its own patch comes off. Only a shared
+            # composition file can stop that reverse; the row is then left on main and named for the integrator.
             foreach ($r in @($bRows | Where-Object { $landed -notcontains $_ })) {
                 $revLock = Enter-MainTreeLock $P "integrate $($r.id) reverse" 600
-                try { [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $bPatch[[string]$r.id])) } finally { if ($revLock) { $revLock.Dispose() } }
-                "RETRY $($r.id) (batch state write refused; its patch reversed, still built)"
+                try {
+                    [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $bPatch[[string]$r.id]))
+                    "RETRY $($r.id) (batch state write refused; its patch reversed, still built)"
+                } catch {
+                    Add-Decision $P $Session "batch ${bId}: $($r.id) state write refused and its patch did not reverse ($($_.Exception.Message)); left on main, still built"
+                    "RETRY $($r.id) (batch state write refused; its patch did NOT reverse, left on main, still built)"
+                } finally { if ($revLock) { $revLock.Dispose() } }
             }
             if ($NoCommit -or -not $landed.Count) { exit 0 }
             $gitPolicy = Get-IntegrateGitPolicy $Repo
@@ -409,6 +632,12 @@ if ($batchMax -gt 1) {
                 if (-not $paths.Count) {
                     Add-Decision $P $Session "commit of $($r.id) skipped: every patch path is under .streams ($bId)"
                     "COMMIT-NOTHING $($r.id) (every patch path is under .streams)"; $done += [string]$r.id; continue
+                }
+                # A shared composition file goes in the first batch commit that names it, so a later row may hold no change.
+                $paths = @($paths | Where-Object { @(& git -C $Repo status --porcelain -- $_ 2>$null | Where-Object { $_ }).Count })
+                if (-not $paths.Count) {
+                    Add-Decision $P $Session "commit of $($r.id) skipped: its paths landed in an earlier commit of $bId"
+                    "COMMIT-NOTHING $($r.id) (its paths landed in an earlier commit of $bId)"; $done += [string]$r.id; continue
                 }
                 try {
                     $staleLock = Clear-StaleGitIndexLock $P $Session $Repo; if ($staleLock) { "STALE-INDEX-LOCK removed $staleLock" }
@@ -534,12 +763,28 @@ if (-not $clean) {
 Write-StepTime $t.id 'check'
 $baselineState = 'none'
 $script:deferredCensus = $null
+# CENSUS ONCE PER DRAIN (kit item IN-20261206192015-6839, config drain.deferCensus, default off): a row with a built
+# focus successor that waits only on it (and on census-held rows) grades without the census; its commit is held in
+# uncommitted.json (holdFor census) until the census-bearing grade of the last row of the chain flushes it.
+$script:censusDefer = $false
+$dcCfg = (Get-StreamConfig $P)['drain']
+if ($dcCfg -is [Collections.IDictionary] -and $dcCfg['deferCensus'] -eq $true -and -not $NoCommit) {
+    $censusHeldIds = @(Read-UncommittedRows | Where-Object { $_.PSObject.Properties['holdFor'] -and [string]$_.holdFor -eq 'census' } | ForEach-Object { [string]$_.id })
+    $okIds = @(@([string]$t.id) + $censusHeldIds)
+    $successor = @($ready | Where-Object {
+            [string]$_.id -ne [string]$t.id -and @($_.dependsOn | Where-Object { $_ }) -contains [string]$t.id -and
+            -not @(@($_.dependsOn | Where-Object { $_ -and (Get-HoldState $_) -notin @('integrated', 'done') -and $_ -notin $okIds })).Count
+        }) | Select-Object -First 1
+    if ($successor) { $script:censusDefer = $true; Add-Decision $P $Session "$($t.id): census deferred to the drain's flush ($($successor.id) follows it)" }
+}
+# A row that grades with the census first flushes the held rows, so its baseline and grade see them committed or gone.
+if (-not $NoCommit -and -not $script:censusDefer) { Invoke-CensusFlush }
 # CENSUS BASELINE (kit item IN-20261023162852-ea21): before the apply, while this session holds the main tree, the repo
 # census (config "census") is run on main as it stands when the cached baseline is for another HEAD or dirty tree, so
 # Invoke-Grader can tell main's own census red (BASELINE) from red this patch brings. Only when the patch touches a
 # census path: a patch the census never judges costs no census run.
 $censusCfg = (Get-StreamConfig $P)['census']
-if ($censusCfg -is [Collections.IDictionary] -and $censusCfg['script'] -and -not $alreadyOnMain) {
+if ($censusCfg -is [Collections.IDictionary] -and $censusCfg['script'] -and -not $alreadyOnMain -and -not $script:censusDefer) {
     $cRx = if ($censusCfg['paths']) { [string]$censusCfg['paths'] } else { '.' }
     $cPaths = @(Get-Content -LiteralPath $patch | Where-Object { $_ -match '^diff --git a/(\S+) b/' } | ForEach-Object { $Matches[1] } | Where-Object { $_ -match $cRx })
     $cScript = [string]$censusCfg['script']; if (-not [IO.Path]::IsPathRooted($cScript)) { $cScript = Join-Path $Repo $cScript }
@@ -597,7 +842,11 @@ Write-StepTime $t.id 'apply'
 # A grader that crashes must never leave the patch half-integrated on main: reverse it and bounce the task.
 # The patch's own paths decide whether the repo census (config "census", Invoke-Grader) runs on main.
 $censusPaths = @(Get-Content -LiteralPath $patch | Where-Object { $_ -match '^diff --git a/(\S+) b/' } | ForEach-Object { $Matches[1] })
-try { $g = & "$PSScriptRoot\Invoke-Grader.ps1" -Repo $Repo -Task $t.id -Root $Repo -Label main -BeatSession $Session -CensusPaths $censusPaths; $gcode = $LASTEXITCODE }
+try {
+    if ($script:censusDefer) { $g = & "$PSScriptRoot\Invoke-Grader.ps1" -Repo $Repo -Task $t.id -Root $Repo -Label main -BeatSession $Session -NoCensus }
+    else { $g = & "$PSScriptRoot\Invoke-Grader.ps1" -Repo $Repo -Task $t.id -Root $Repo -Label main -BeatSession $Session -CensusPaths $censusPaths }
+    $gcode = $LASTEXITCODE
+}
 catch {
     $revLock = Enter-MainTreeLock $P "integrate $($t.id) reverse" 600
     [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $patch))
@@ -682,6 +931,11 @@ if ($gcode -eq 0) {
         Add-UncommittedRow ([string]$t.id) $patch "co-land hold: commits with $coLand" $coLand
         Add-Decision $P $Session "commit of $($t.id) held: it co-lands with $coLand, which is not integrated (artifacts.coLandWith)"
         "HELD-COMMIT $($t.id) (co-lands with $coLand; committed with it)"; exit 0
+    }
+    if ($script:censusDefer) {
+        Add-UncommittedRow ([string]$t.id) $patch 'census hold: commits after the drain census flush' 'census'
+        Add-Decision $P $Session "commit of $($t.id) held for the census flush (drain.deferCensus)"
+        "HELD-COMMIT $($t.id) (census once per drain)"; exit 0
     }
     $heldRows = @(Read-UncommittedRows | Where-Object { $_.PSObject.Properties['holdFor'] -and [string]$_.holdFor -eq [string]$t.id -and [string]$_.patch -and (Test-Path -LiteralPath ([string]$_.patch)) })
     $heldIds = @($heldRows | ForEach-Object { [string]$_.id })

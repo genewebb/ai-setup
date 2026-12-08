@@ -50,6 +50,17 @@ $staleIntegrator = $hold.stale
 # cycle and the row stays its own; a dead one loses the row 45 min after its lock went, not at once.
 $brokenMark = $hold.brokenMark
 
+# A recursive Get-ChildItem THROWS a terminating Win32Exception ("The system cannot find the file specified"), whatever
+# its -ErrorAction, when a directory it walks is deleted under it; a runner removing its own worktree mid-tick ended the
+# whole watchdog that way. Returns the entries, or $null when the walk failed, so each caller decides what an unreadable
+# tree means for it (keep it, skip it this pass).
+function Get-TreeEntries([string] $Path, [switch] $File, [switch] $Directory) {
+    $gci = @{ LiteralPath = $Path; Recurse = $true; Force = $true; ErrorAction = 'SilentlyContinue' }
+    if ($File) { $gci.File = $true }
+    if ($Directory) { $gci.Directory = $true }
+    try { , @(Get-ChildItem @gci) } catch { $null }
+}
+
 
 $endedUnits = Get-EndedRunnerSessions $P
 [void](Invoke-TasksLocked $P $Session {
@@ -160,8 +171,13 @@ function Save-BeforeReap([string] $Id, [string] $Dir, [string] $State) {
     # `await DiscardContextAsync()` into `ClearContext(); await Task.CompletedTask;`, which would have shipped an
     # Abandon button that leaves the server context and the candidate seed alive. The clock is the honest test: if
     # anything in the tree changed in the last few minutes, a process is in there whatever the claim says.
-    $newest = @(Get-ChildItem $Dir -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
+    $walk = Get-TreeEntries $Dir -File
+    if ($null -eq $walk) {
+        $who = if ($Id) { $Id } else { 'orphan' }
+        $acts.Add("KEPT $who ${Dir}: its files changed while they were read, so a process is still inside it - not harvested and not reaped")
+        return $false
+    }
+    $newest = @($walk | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
     if ($newest.Count) {
         $quiet = ((Get-Date).ToUniversalTime() - $newest[0].LastWriteTimeUtc).TotalMinutes
         if ($quiet -lt $script:ReapQuietMinutes) {
@@ -252,7 +268,27 @@ if (Test-Path -LiteralPath (Join-Path $P.Suites 'runs')) {
         if ($inUse) { $runSnaps[([string]$r['snapshot']).Replace('/', '\').TrimEnd('\').ToLowerInvariant()] = [string]$r['id'] }
     }
 }
+# An impact-retest tree (Invoke-ImpactRetest.ps1 -Tree) is kept while its group is open: -Resume and -Retry need a tree
+# at the same HEAD, and the reap came about 16 min after a G35 run ended (kit item IN-20261207164005-a5a1). Two signs
+# name it: the path in .streams\logs\<G>.impact.tree, or a directory named <G>-impact beside a <G>.impact.txt.
+$impactTrees = @{}
+$impactClosed = @{}; foreach ($g in @($doc.groups)) { if ([string]$g.state -eq 'closed') { $impactClosed[[string]$g.id] = $true } }
+foreach ($f in @(Get-ChildItem -LiteralPath $P.Logs -Filter '*.impact.txt' -File -ErrorAction SilentlyContinue)) {
+    $g = $f.Name -replace '\.impact\.txt$', ''
+    if ($g -notmatch '^G\d+$' -or $impactClosed[$g]) { continue }
+    $impactTrees["?name:$($g.ToLowerInvariant())-impact"] = $g
+    $rec = Join-Path $P.Logs "$g.impact.tree"
+    if (Test-Path -LiteralPath $rec) {
+        $tp = ([string](Get-Content -LiteralPath $rec -TotalCount 1)).Trim()
+        if ($tp) { $impactTrees[$tp.Replace('/', '\').TrimEnd('\').ToLowerInvariant()] = $g }
+    }
+}
+function Test-ImpactTree([string] $Dir) {
+    $k = $Dir.Replace('/', '\').TrimEnd('\').ToLowerInvariant()
+    $impactTrees.ContainsKey($k) -or $impactTrees.ContainsKey("?name:$(Split-Path $k -Leaf)")
+}
 function Invoke-SnapshotRule([string] $Dir) {
+    if (Test-ImpactTree $Dir) { return $true }
     $s = $snaps[$Dir.TrimEnd('\').ToLowerInvariant()]
     if (-not $s) { return $false }
     if ($runSnaps.ContainsKey($Dir.TrimEnd('\').ToLowerInvariant())) { return $true }
@@ -306,6 +342,32 @@ function Get-TreeNamedTasks([string] $Dir) {
     $leaf = Split-Path $Dir.TrimEnd('\') -Leaf
     @($doc.tasks | Where-Object { $_.id -and $leaf -match (Get-TaskNumberRx ([string]$_.id)) })
 }
+# A detached run a builder started (a live proof, a long baseline) outlives the unit that started it, and the row may
+# be released while it runs, so no claim protects its tree. The builder names the run's PID in the row's history; a
+# process whose PID, or the PID of any process above it, is named there in the last 48 h is that run and is never
+# killed out of its tree (kit item IN-20261206202223-5152: G21.T113's run lost its tree mid-run).
+function Get-NamedRunProcesses([string] $Dir) {
+    $procs = @(Get-TreeProcesses $Dir)
+    if (-not $procs.Count) { return @() }
+    $since = (Get-Date).ToUniversalTime().AddHours(-48)
+    $named = @{}
+    foreach ($t in @(Get-TreeNamedTasks $Dir)) {
+        foreach ($h in @($t.history)) {
+            if (-not $h.note) { continue }
+            $at = [datetime]::MinValue
+            if (-not [datetime]::TryParse([string]$h.at, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal,AssumeUniversal', [ref]$at) -or $at -lt $since) { continue }
+            foreach ($m in [regex]::Matches([string]$h.note, '(?i)\bPID\s*(\d+)')) { $named[[int]$m.Groups[1].Value] = $true }
+        }
+    }
+    if (-not $named.Count) { return @() }
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    $parentOf = @{}; foreach ($x in $all) { $parentOf[[int]$x.ProcessId] = [int]$x.ParentProcessId }
+    @($procs | Where-Object {
+        $cur = [int]$_.ProcessId; $seen = @{}; $hit = $false
+        while ($cur -and -not $seen[$cur]) { $seen[$cur] = $true; if ($named[$cur]) { $hit = $true; break }; $cur = if ($parentOf.ContainsKey($cur)) { $parentOf[$cur] } else { 0 } }
+        $hit
+    })
+}
 function Get-LiveTreeOwner([string] $Dir) {
     $leaf = Split-Path $Dir.TrimEnd('\') -Leaf
     foreach ($tid in @($live.Keys)) {
@@ -332,7 +394,9 @@ foreach ($root in $roots) {
             # husk outlived a failed reap and then sat through a tick that printed nothing, so it looked handled (kit
             # item IN-20261004143725-1735). The usual holder is a process whose working directory is inside it. The
             # rule runs every tick, so the delete is retried until that holder lets go.
-            if (@(Get-ChildItem $d.FullName -Recurse -File -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+            $huskFiles = Get-TreeEntries $d.FullName -File
+            if ($null -eq $huskFiles) { continue }   # changing under the walk: somebody is using it, look again next tick
+            if ($huskFiles.Count -eq 0) {
                 $huskErr = ''
                 try { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop } catch { $huskErr = ("$_" -split "`n")[0].Trim() }
                 if (-not (Test-Path -LiteralPath $d.FullName)) { $acts.Add("REMOVED husk $($d.FullName) (empty, no registration)") }
@@ -359,6 +423,8 @@ foreach ($root in $roots) {
                 # parent chain is broken by design (the shell that started it exits: G4.T116's re-run baseline showed
                 # testhost -> dotnet -> dotnet -> pwsh -> gone), so the parent cannot tell a live builder's baseline
                 # from a leftover. It is kept and named for the owner instead (kit item IN-20261009025121-b316).
+                $runs = @(Get-NamedRunProcesses $d.FullName)
+                if ($runs.Count) { $acts.Add("KEPT $($d.FullName): a run its task history names is running out of it ($(@($runs | ForEach-Object { "pid $($_.ProcessId) $($_.Name)" }) -join ', ')), so nothing is stopped and it is not removed, although an earlier removal failed"); continue }
                 $procs = @(Get-TreeProcesses $d.FullName)
                 if ($procs.Count -and -not @(Get-TreeNamedTasks $d.FullName).Count) {
                     $acts.Add("KEPT $($d.FullName): $($procs.Count) process(es) running out of it ($(@($procs | ForEach-Object { "pid $($_.ProcessId) $($_.Name)" }) -join ', ')) and its name points at no task, so nothing is stopped; stop them by PID once nobody needs them")
@@ -369,14 +435,14 @@ foreach ($root in $roots) {
                     catch { $acts.Add("WARN could not stop pid $($h.ProcessId) $($h.Name) in $($d.FullName): $(("$_" -split "`n")[0].Trim())") }
                 }
                 if ($acts | Where-Object { $_ -like "KILLED pid * running out of $($d.FullName)" }) { Start-Sleep -Milliseconds 1500 }
-                Remove-Item $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                try { Remove-Item $d.FullName -Recurse -Force -ErrorAction SilentlyContinue } catch { }
                 if (-not (Test-Path $d.FullName)) {
                     Add-LineTo $P.Worktrees ("- {0} | {1} | {2} | removed (watchdog retry after a failed removal)" -f $d.Name, $d.FullName, (Get-Now))
                     $acts.Add("REMOVED $($d.FullName) on retry after an earlier failed removal")
                 } else {
                     # Summed by hand: the retry usually deletes every file it can, and Measure-Object over an empty
                     # tree has no Sum under StrictMode, which threw and ended the whole watchdog tick.
-                    $bytes = [long]0; foreach ($f in @(Get-ChildItem $d.FullName -Recurse -File -Force -ErrorAction SilentlyContinue)) { $bytes += $f.Length }
+                    $bytes = [long]0; foreach ($f in @(Get-TreeEntries $d.FullName -File)) { $bytes += $f.Length }
                     $mb = [int]($bytes / 1MB)
                     $held = @(Get-TreeProcesses $d.FullName | ForEach-Object { "pid $($_.ProcessId) $($_.Name)" })
                     $by = if ($held.Count) { "held by $($held -join ', ')" } else { 'no process names it on its command line (a working directory or an open handle may hold it)' }
@@ -408,8 +474,12 @@ foreach ($root in $roots) {
             # FamilyFactory.cs in it, the unit's next `cd` into it failed, and its Set-Content ran in the main tree
             # (kit item IN-20261016125015-6592). So the newest FILE decides: any file written after the claim, or
             # inside the quiet period, means a process is working there, even if it is the wrong tree.
-            $newest = @(Get-ChildItem $d.FullName -Recurse -File -Force -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
+            $walk = Get-TreeEntries $d.FullName -File
+            if ($null -eq $walk) {
+                $acts.Add("KEPT $id $($d.FullName): superseded copy, but its files changed while they were read; the holder may be working in the wrong tree - not reaped")
+                continue
+            }
+            $newest = @($walk | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
             if ($newest.Count) {
                 $wrote = $newest[0].LastWriteTimeUtc
                 $quiet = ((Get-Date).ToUniversalTime() - $wrote).TotalMinutes
@@ -418,6 +488,10 @@ foreach ($root in $roots) {
                     continue
                 }
             }
+            # A superseded copy a process runs out of (a detached run its old holder started) is kept: no file it
+            # writes need sit in the tree, so the newest-file rule above cannot see it (kit item IN-20261206202223-5152).
+            $busy = @(Get-TreeProcesses $d.FullName)
+            if ($busy.Count) { $acts.Add("KEPT $id $($d.FullName): superseded copy, but $($busy.Count) process(es) run out of it ($(@($busy | ForEach-Object { "pid $($_.ProcessId) $($_.Name)" }) -join ', ')) - not reaped"); continue }
             $out = & $remove -Repo $Repo -Session $Session -Path $d.FullName -Label $id -Reason "watchdog: superseded copy; $id is live in $($recorded[$id])"
             if ($out -notlike 'NOTHING*') { $acts.Add("$out") }
             continue
@@ -450,6 +524,12 @@ foreach ($root in $roots) {
                 if ($out -like 'PRUNED*' -and $out -notlike '*(0 MB)*') { $acts.Add("$out") }
             }
             continue
+        }
+        if ($s -and $s -notin @('integrated', 'done')) {
+            # A task that went back to planned or ticketed, or whose tree is superseded, can still have a detached run
+            # its last holder started executing out of this tree; reaping it empties the tree under that run.
+            $busy = @(Get-TreeProcesses $d.FullName)
+            if ($busy.Count) { $acts.Add("KEPT $($d.FullName): $id is $s and $($busy.Count) process(es) run out of it ($(@($busy | ForEach-Object { "pid $($_.ProcessId) $($_.Name)" }) -join ', ')) - not reaped"); continue }
         }
         if (-not $s -and -not @(Get-TreeNamedTasks $d.FullName).Count) {
             # An orphan with a process running out of it is not reaped: the removal fails on the open files, and the
@@ -489,12 +569,14 @@ foreach ($path in @($mine.Keys | Sort-Object)) {
     $dir = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
     if (-not $dir) { continue }
     if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { $notes.Add("OUTSIDE-ROOT $path is a reparse point, so it is reported and never followed"); continue }
-    $files = @(Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue)
+    $files = Get-TreeEntries $path -File
+    $allDirs = Get-TreeEntries $path -Directory
+    if ($null -eq $files -or $null -eq $allDirs) { continue }   # changing under the walk: reported on a later tick
     $mb = if ($files.Count) { [int]((($files | Measure-Object Length -Sum).Sum) / 1MB) } else { 0 }
     $newest = @($files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
     $quiet = if ($newest.Count) { [int](((Get-Date).ToUniversalTime() - $newest[0].LastWriteTimeUtc).TotalMinutes) } else { 0 }
-    $binDirs = @(Get-ChildItem -LiteralPath $path -Recurse -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('bin', 'obj') })
-    $bin = @($binDirs | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue })
+    $binDirs = @($allDirs | Where-Object { $_.Name -in @('bin', 'obj') })
+    $bin = @($binDirs | ForEach-Object { Get-TreeEntries $_.FullName -File })
     $binMB = if ($bin.Count) { [int]((($bin | Measure-Object Length -Sum).Sum) / 1MB) } else { 0 }
     # An unowned tree can hold the ONLY copy of real work. Measured 2026-09-30: five of these twelve carried changes
     # no patch anywhere held, one of them a new test file that was on no branch, and one (g6pred) belonged to no row at
@@ -618,7 +700,7 @@ if (Test-Path $tempRoot) {
     if ($tmpLeft -ge 20000) { $notes.Add("WARN $tmpLeft tmp*.tmp files in $tempRoot are newer than the sweep cut; a build that fails with MSB3021 on this host is name-space exhaustion until free space is actually checked") }
     $dirGone = 0
     foreach ($td in @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'speedy-*' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $tempCut })) {
-        Remove-Item -LiteralPath $td.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        try { Remove-Item -LiteralPath $td.FullName -Recurse -Force -ErrorAction SilentlyContinue } catch { }
         if (-not (Test-Path -LiteralPath $td.FullName)) { $dirGone++ }
     }
     if ($dirGone) { $acts.Add("SWEPT $dirGone stale speedy-* temp folders from $tempRoot") }
@@ -652,11 +734,12 @@ if ($scratchRepo -and (Test-Path -LiteralPath $scratchRepo)) {
         # A copy keeps its source files' write times, so a staging folder copied from the kit a second ago holds only
         # old files while the copy runs; it was swept mid-copy on 2026-10-03 (kit item IN-20261003174116-0300). The
         # folder and every subfolder carry their own creation time, which a copy sets to now, so those count too.
-        $items = @(Get-ChildItem -LiteralPath $sd.FullName -Recurse -Force -ErrorAction SilentlyContinue)
+        $items = Get-TreeEntries $sd.FullName
+        if ($null -eq $items) { continue }   # changing under the walk: not stale
         $stamps = @($sd.CreationTimeUtc, $sd.LastWriteTimeUtc) + @($items | ForEach-Object { if ($_.PSIsContainer) { $_.CreationTimeUtc } else { $_.LastWriteTimeUtc } })
         $last = ($stamps | Measure-Object -Maximum).Maximum
         if ($last -ge $scratchCut) { continue }
-        Remove-Item -LiteralPath $sd.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        try { Remove-Item -LiteralPath $sd.FullName -Recurse -Force -ErrorAction SilentlyContinue } catch { }
         if (-not (Test-Path -LiteralPath $sd.FullName)) { $scratchGone++ }
     }
     if ($scratchGone) { $acts.Add("SWEPT $scratchGone stale stream scratch folder(s) from $scratchRepo (nothing written for $($script:StreamScratchKeepHours)h)") }

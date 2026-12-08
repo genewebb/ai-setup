@@ -2,17 +2,23 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 
 ## Sub-indexes (open the one that matches the task)
 - [Profisee / Connect / Matching / Monitor](index_profisee_platform.md) · [TestAuto](index_testauto.md) · [CrewChief](index_crewchief.md) · [Speedy/TestAuto UI rules](index_speedy_ui.md)
-- [Claude harness, ai-setup, profile, machine config](index_claude_harness.md) · [Infra, shell, misc](index_infra_misc.md) · [Stream kit + host](index_stream_host_kit.md)
+- [Claude harness, ai-setup, profile, machine config](index_claude_harness.md) · [Infra, shell, misc](index_infra_misc.md) · [Stream kit + host](index_stream_host_kit.md) · [Isolation (closed 11/24), HomeAI, travel kit](index_isolation_homeai_travel.md)
 - [vNext/Speedy plan + design](index_vnext_plan_design.md) · [Speedy requirements + trackers](index_speedy_requirements.md)
 
 ## How Gene wants me to work
 - [Voice = caveman + Truth format](feedback_voice_caveman_plus_truth_format.md) · **[EVERY decision = AskUserQuestion + recommendation](feedback_questions_via_askuserquestion.md)** · [prompts: FULL paths + Suggestion block](feedback_prompts_full_paths_with_suggestions.md)
 - Workstyle: [do it right, never patch](feedback_do_it_right_not_a_patch.md) · [plain English + before/after](feedback_explain_plain_english_with_example.md) · [verify, no guessing](feedback_verify_no_guessing.md) · [scope discipline](feedback_scope_discipline.md) · [implement autonomously](feedback_implement_autonomously.md) · [review whole subsystem](feedback_review_whole_subsystem_not_serially.md) · [full script every iteration](feedback_full_script_every_iteration.md) · [user rebuilds app](feedback_user_rebuilds_app.md)
+- [CORPLTR94 = laptop, never a lab/pack rollout box; CORPLTR94 in pack git = placeholder](feedback_corpltr94_not_a_rollout_box.md)
+- **[NO changes to IaaS boxes (SMVMTR1-3 data, SMVM/SMVMDB 1-3) from 12/06; lab harnesses + pairs only](feedback_no_iaas_changes_lab_only_2026-12-06.md)**
 - [Kit proposals: stage doc in D:\Laptop, planner reads it and files kit inbox in order; keep the prompt short](feedback_kit_proposals_via_planner.md)
 - **[SMVMTR1 can't read Q:; stage files in \\SMVMTR1\d$\Laptop and use D:\Laptop paths in prompts](reference_smvmtr1_staging_d_laptop.md)**
 - [git pull --ff-only before tasks; read SMVMTR1 .streams by UNC (safe.directory=*)](feedback_git_pull_before_tasks_smvmtr1_read_ok.md)
 - [Gene doing steps by hand: ONE step per reply](feedback_one_step_at_a_time_when_troubleshooting.md) · [Asked "what is the command" = command only, run nothing](feedback_command_question_answer_only.md)
-- [Lucid MCP works: flowchart recipe + first doc 11/02](reference_lucid_mcp_flowcharts.md)
+- [Lucid = claude.ai connector (after /login): recipe, lab doc 12/06](reference_lucid_mcp_flowcharts.md)
+- **[Lab: installs + deleting images/items the multi-release goal needs are pre-approved (12/06); IaaS still off-limits](feedback_lab_installs_and_deletes_preapproved_2026-12-06.md)**
+- [Lab status every 15 min = table Release x Matching/CRUD/Connect (x = passed) + 2 lines max (12/07)](feedback_lab_status_format_2026-12-06.md)
+- [Drain running work before a blocking AskUserQuestion; idle 2.5 h on 12/07](feedback_drain_work_before_blocking_question_2026-12-07.md)
+- **[Never wait on a stale run: poll loops check worker liveness + hard timeout + boot-time reboot check; check background work every 30 min (12/06)](feedback_no_stale_waits_check_liveness_2026-12-06.md)**
 - [Long runs self-drive with /loop](feedback_always_make_long_runs_unattended.md) · [run independent tasks in parallel](feedback_run_parallel_when_possible.md) · [Copy before probing; NEVER git checkout to undo](feedback_copy_before_probe_never_git_checkout.md)
 - **[API key set+verified after EVERY Profisee restore/configure, no exceptions; Test-Pack R-key](feedback_api_key_after_every_restore_configure.md)**
 - [Rerun a Matching scenario = restore its start backup first, never on dirty state](feedback_rerun_scenario_from_its_start_backup.md)
@@ -34,9 +40,13 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - **[Laptop shell = CORP\agenewe, not genewe](reference_corp_dual_accounts.md)** · [runs Claude elevated by choice](feedback_runs_elevated_by_choice.md) · [Key repos](project_repos.md) · [workspace start](project_workspace_start_convention.md)
 - [vNext = SPEEDY, light speed humor](feedback_call_it_speedy_with_speed_humor.md) · [CDP = Common Data Platform, not Chrome DevTools](reference_cdp_is_common_data_platform.md)
 - [Seq events also in SQL: logging.tSystemLog (Profisee DB + PROD speedmerchants)](reference_systemlog_table.md)
-- [HomeAI 890M: kernel cmdline needs proxmox-boot-tool refresh (ttm unapplied until 12/04); LLM bench in CT 150; agent = OpenCode](reference_homeai_gpu_ttm_boot_refresh_2026-12-04.md) · [HomeAI model ladder 12/04: Qwen3.6-35B-A3B Q4 wins 20/20 @17 tok/s; needs docker-host off](project_homeai_local_model_ladder_2026-12-04.md)
 
 ## Active work (newest first; full status in each file)
+- **[NEXT after 26R2 matching: pack docs, C# port of pack generators = Speedy v1 wizard (generate+run, lab pairs only after backups), goal G49, requirements, build plan, NO build (12/07)](project_speedy_pack_run_wizard_2026-12-07.md)**
+- **[Lab multi-release 12/06: 3 test sets on 25R4/26R1/26R2, build 25R4 then upgrade forward, CLU last; plan docs/lab/2026-12-06-multi-release-plan.md](project_lab_multi_release_25r4_plan_2026-12-06.md)**
+- **[Lab VMs = 16 vCPU (8 EPYC cores + SMT, pinned), SQL 160 GB / app 128 GB; IaaS SMVM2/SMVMDB2 = 32 logical (16 cores) Xeon 8370C, 256 GB (12/06)](reference_lab_vs_iaas_hardware_2026-12-06.md)**
+- **[Lab CLI = C:\Deploy\CrewChief-Lab\cli (release-aware), NOT C:\Deploy\CrewChief\cli; resume drops --param values (12/06)](reference_lab_cli_is_crewchief_lab_cli_2026-12-06.md)**
+- **[Lab releases side by side: lab-release-new / lab-release-switch = stop/start containers, no rebuild; 26R4 = latest build (12/06)](feedback_lab_version_switch_save_first.md)**
 - **[Lab harness installs over ssh: SQL setup as SYSTEM task, CrewChief silent service loop, -File stdin hang (12/04)](reference_lab_harness_install_over_ssh_2026-12-04.md)**
 - **[CrewChief CLI deploy on SMVMTR1: exclude appsettings.json (DataFolder, pair SecretsFolder) or it is overwritten](reference_crewchief_cli_deploy_keeps_appsettings.md)**
 - **[Seed DB under a Profisee container: delete other servers' meta.tSystemCluster rows BEFORE Configure, else "requires a valid license" (12/04)](reference_profisee_seed_cluster_row_container.md)**
@@ -51,8 +61,6 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - **[CorpProxMox01 lab 12/02: cclab1-5 names via host nginx, LE cert pull, Entra app + CorpProxMox01Lab secrets; pair3 rebuilt on cclab1 12/02 17:19, Entra sign-in reaches Profisee; 12/03 Entra admin + Speed_Merchants GROUP sign-in WORK (groups claim + common-admin-group-set, 3447519a); next AD group for Windows packs; lab runner = C:\Deploy\CrewChief-Lab data + deployed cli](project_lab_names_signin_cert_2026-12-02.md)**
 - **[Speedy NU1900 11/30: not a build failure; fix = NuGet.config auditSources nuget.org (G30.T004 in G41); feed credential FIXED 12/04 (user NuGet.Config env-ref)](project_speedy_nu1900_auditsources_2026-11-30.md)**
 - [Speedy owner answers 11/29: lab gates schedule (G15.G08 on CorpProxMox01 later), fleet-safe flag, Shuffle, perf cost per VM](project_speedy_owner_answers_2026-11-29_gates_stepsearch.md)
-- **[Isolation testing moved to SMVMTR1 11/18: master = D:\devops\repos\speed-merchants\docs\isolation (START-HERE, note 11 stop point); test plan page + publish.sh](project_isolation_test_plan_page_2026-11-17.md)** · [TestAutoIsolation harness history](project_testautoisolation_2026-11-13.md) · [git OK on TAI 11/18](feedback_git_ok_testautoisolation_2026-11-18.md) · **[post progress to In Progress tab via progress.py](feedback_isolation_in_progress_tab_2026-11-18.md)** · [11/18 decisions: A first, reboot OK, API open, I bump 14.0.0](project_isolation_smvmtr1_decisions_2026-11-18.md) · **[Isolation goal = no cross-impact; speed gains are by-product](feedback_isolation_goal_not_performance_2026-11-18.md)** · **[Status/ETA = container isolation; SQL flip is a separate problem](feedback_isolation_status_frame_container_isolation_2026-11-19.md)**
-- **[Isolation 11/23: bulk = U5 multiqueue (queues=vCPUs) + P7 after P5; gate fails = undo + ask; Connect 1K time test; gate rules + 9th drive slot 2 approved; U5 + 256 MB gates FAILED, FINAL VERDICT 11/23 21:55 = isolated, bulk reported only; 11/24 CLOSED, huge pages not the scan cause, next = real Profisee containers on node 3](project_isolation_decisions_2026-11-23.md)**
 - **[Connect + common pack generators moved into speed-merchants CrewChief/packs/tools/generators 11/25 (0ea86a68)](project_pack_generators_in_speed_merchants_2026-11-25.md)**
 - **[CrewChief ssh + WindowsContainer + SqlContainer steps 11/25: live Logs/WaitHealthy/Verify pass (a99164a8); Connect lane d6392079 + Providers fd44bd51; pair CrewChief C:/Deploy/CrewChief-Pair waits on Gene secrets](project_crewchief_container_steps_2026-11-25.md)**
 - **[Profisee container: configure only on DB CREATE (reconfigure on existing DB blanks ClientId/ClusterId/S2S key, 11/27); pin --hostname; file repo account](reference_profisee_container_hostname_binding.md)**
@@ -60,8 +68,6 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - **[Always keep PowerShell 7 current on every Windows box (newest MSI release; 7.6.10 LTS 12/04); 5.1-only harness broke health waits](feedback_keep_powershell_current.md)**
 - **[SMVMDB3 2.5M match-attr updates 11/26: Mutation AddToExisting backfill + stg RetailClient_Upd; staged, merge EXEC pending](project_smvmdb3_matchupdate_2026-11-26.md)**
 - **[Competitive perf 11/23: frame as TCO per TPS (SaaS vs SaaS); data-request doc beside the Sales docx; stewardship ~1 req/s at any user label](project_competitive_perf_framing_2026-11-23.md)**
-- [Travel kit 11/23: C:\Travel baseline 3-way NAS sync, both-shell drive letters, prof travel / prof nas installed; ai-setup main unpushed](project_travel_kit_nas_sync_2026-11-23.md)
-- [Isolation 11/22: real Windows containers can be adjusted when used; don't hold verdict for tuning](project_isolation_windows_containers_adjustable_2026-11-22.md)
 - **[Profisee SQL on Linux DBs start with isolation final-setup settings (TAI 14.4.0), sized per box](project_profisee_db_start_settings_2026-11-20.md)** · [Profisee registry: containers_updated.txt token lists all; 2026r1-r4 Windows images (win22/win25), no Linux image](reference_profisee_container_registry_2026-11-20.md)
 - **[CORPSQL03 to Proxmox 11/09: now CorpProxMox01, installed 11/16; host facts, SSH key, decisions](project_corpsql03_proxmox_conversion_2026-11-09.md)**
 - [QA Connect box 26R3QA 11/09: pack zip verified vs repo; doc gaps listed](project_qa_connect_box_26r3qa_2026-11-09.md)
@@ -78,15 +84,8 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - **[Tags used on workflows (incl. AUTO: IDs) must exist in TestAutoTags](feedback_tags_must_exist_in_testautotags.md)**
 - [Speedy posts direct to DW with real SQL types; Profisee metrics store raw seconds](project_speedy_posts_direct_to_dw.md)
 - [Matching test board: SMVMTR1 /MatchingTesting/Status.html, BOARD data + build-status.sh](project_matching_test_board_2026-11-05.md)
-- [CrewChief workload packs 11/04: committed; TR2 live on pack 17:56, Task 13 TR1 gated](project_crewchief_workload_packs_2026-11-04.md)
-- [Pack tags 11/05: 1K/1M 4T/8T/12T + TestAutoTags ensure; reaches next box with its restore](project_crewchief_workload_packs_2026-11-05_tags.md)
 - **[Pack docs = CrewChief in-app help 'Packs' only; Connect = blueprint for Matching/CRUD; runner checked in 11/06](project_pack_docs_in_app_help_2026-11-06.md)**
-- [Connect empty-model bootstrap: paused 11/04 for clean install, resume prompt inside](project_connect_empty_model_bootstrap_2026-11-04.md)
-- [CrewChief Schedules + RunTestAutoWorkflow step + connect folder layout decided 11/03](project_crewchief_schedules_2026-11-03.md)
-- [Matching scorecard wizard 10/29: built, uncommitted](project_matching_scorecard_wizard_2026-10-29.md) · [Connect test board + 11/02 shared/1k/1m layout](project_connect_test_board_2026-10-30.md) · [ModelSource split per size 10/28](project_modelsource_split_per_size_dbs_2026-10-28.md)
 - [Post-run collection slow: 3c records matching never touches](reference_postrun_collection_slow_dns_outage_2026-10-29.md) · [manual monitor marker insert](reference_manual_monitor_marker_insert.md)
-- [logpull v1.2 10/26](project_logpull_v12_gui_2026-10-26.md) · [ADO 166723 DATAS GC re-run](project_ado_166723_26r3_perf_datas_gc.md) · [CrewChief remove instance 10/21](project_crewchief_configure_remove_instance_2026-10-21.md)
-- [prof setup share 10/23](project_prof_share_design_2026-10-23.md) · [profile load NAS fix 10/27](reference_profile_load_nas_clearseq.md)
 - [PROD TestAuto SQL = wus2-pc-profisee-sqlserver-0 / pc-speedmr-prd-db via speedmerchants-prod-mssql MCP](reference_testauto_prod_sql_server.md)
 - **[speedmerchantstest REST = PROD DB; step config >4000 chars stored NULL silently; {% %} escape](reference_scenariomgt_rest_writes_prod_4000_limit.md)**
 - **[TestAuto restart mid-run orphans the Poll job: run stays Running forever, metrics lost](reference_testauto_restart_orphans_running_scenario.md)**
@@ -94,3 +93,5 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - [Portal hangs, health green: Data ShiftPartitions job holds Sch-M on t$Entity behind matching; kill = Hangfire retry](reference_partition_job_blocks_portal_during_matching.md)
 - **[Agent verification 11/22: framework v1 done (4 kinds, gates, B1-B8, rubric), 5 assessments; next Speedy v1 assessment + profile; route census maybe superseded](project_speedy_agent_verification_requirements_2026-11-22.md)**
 - **[1M S1 on 26.4.0.746 fails: matching SaveHasTokensAsync deadlocks (f3ef33233), strategy cancelled; TestAuto Idle poll stays green 12/02](reference_matching_hastoken_deadlock_26_4_2026-12-02.md)**
+
+- [Older active work, Oct to early Nov 2026](index_older_active_work.md)

@@ -733,6 +733,18 @@ try {
             $o = Invoke-GeneProfMenu -Group git -Reader (New-Queue @('2', '1', 'my msg', 'y', 'n')) 6>&1 | Out-String
             Assert-Match $o "> prof git push -Message 'my msg' -WhatIf"
         }
+        Test-Case 'git: push stops on a secret-looking name; pushoverride lists it, commits and pushes it' {
+            Set-Content -LiteralPath (Join-Path $work 'SecretsHostContext.cs') -Value 'class SecretsHostContext {}'
+            $head = (git -C $work rev-parse HEAD)
+            $o = Invoke-GeneProf git push speedy 6>&1 | Out-String
+            Assert-Match $o 'prof git pushoverride commits them'
+            Assert-Equal $head (git -C $work rev-parse HEAD) 'push committed a secret-looking file'
+            $o = Invoke-GeneProf git pushoverride speedy -Message 'override' 6>&1 | Out-String
+            Assert-Match $o 'Override: committing 1 file'
+            Assert-Match $o 'SecretsHostContext.cs'
+            Assert-Equal 'override' ([string](git -C $bare log -1 --format=%s main)).Trim()
+            Assert-Equal 'class SecretsHostContext {}' ([string](git -C $bare show main:SecretsHostContext.cs)).Trim()
+        }
         Test-Case 'git: push with nothing to do says so and pushes nothing' {
             $o = Invoke-GeneProf git push speedy 6>&1 | Out-String
             Assert-Match $o 'Nothing to commit or push: same as the server'
@@ -859,6 +871,11 @@ try {
             Set-Location $work
             $o = Invoke-GeneProfMenu -Group git -Reader (New-Queue @('7', '1', 'sync msg', 'y', 'n')) 6>&1 | Out-String
             Assert-Match $o "> prof git pullthenpush -Message 'sync msg' -WhatIf"
+        }
+        Test-Case 'git menu: pushoverride asks the message and the dry run' {
+            Set-Location $work
+            $o = Invoke-GeneProfMenu -Group git -Reader (New-Queue @('8', '1', 'ovr msg', 'y', 'n')) 6>&1 | Out-String
+            Assert-Match $o "> prof git pushoverride -Message 'ovr msg' -WhatIf"
         }
         # Line endings: memory index files merge by union. A CRLF copy against an LF copy differs on every line, and
         # union then keeps both whole files. memory/** is stored LF (text eol=lf) and prof merges renormalize.

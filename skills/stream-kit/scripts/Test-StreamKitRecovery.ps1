@@ -1,4 +1,4 @@
-# Self-test of the kit's recovery paths against throwaway git repos (removed at the end with their worktrees):
+﻿# Self-test of the kit's recovery paths against throwaway git repos (removed at the end with their worktrees):
 # grader identity and since time, grader-suspect vs code-defect on a red main, prior-patch reuse, role inboxes,
 # fix tasks after landing, and grader portability. Real scripts, real git; nothing is mocked.
 #   pwsh -NoProfile -File Test-StreamKitRecovery.ps1                         every section (about 40 minutes)
@@ -448,6 +448,7 @@ try {
     Case 'built>planned allowed for integrate' ($script:Transitions['built>planned'] -contains 'integrate')
     Case 'planned>built allowed for integrate (false-SUSPECT retry)' ($script:Transitions['planned>built'] -contains 'integrate')
     Case 'done>ticketed allowed for integrate' ($script:Transitions['done>ticketed'] -contains 'integrate')
+Case 'integrated>ticketed allowed for integrate only (census hold undo)' (($script:Transitions['integrated>ticketed'] -contains 'integrate') -and -not ($script:Transitions['integrated>ticketed'] -contains 'build'))
 
     # ---- 10. a stray device-name file (NUL from a Git Bash `> NUL`) in the main tree does not break the base
     $r14 = New-Repo 'r14' @{ 'G1.X' = (ContentGrader 'G1.X' 'done') }; $repos += $r14
@@ -669,6 +670,48 @@ try {
     $o22g = @(& "$S\Integrate-Patch.ps1" -Repo $r22g -Session integ-22g -Task G1.X)
     $tx22g = T $r22g 'G1.X'
     Case '22g baseline-on-red: census red only with the patch is REVERSED with the census why' ("$o22g" -eq 'REVERSED G1.X' -and $tx22g.state -eq 'ticketed' -and $tx22g.history[-1].note -match 'census CENSUS-Marker red only with this patch' -and (Get-Content -Raw (Join-Path $r22g 'G1.X.txt') -ErrorAction SilentlyContinue) -notmatch 'MARK') "$o22g state=$($tx22g.state) note=$($tx22g.history[-1].note)"
+    # 22h CENSUS ONCE PER DRAIN (kit item IN-20261206191136-52c8, config drain.deferCensus): a row whose built dependent
+    # waits only on it is graded without the census and held integrated (holdFor census); the dependent's grade flushes
+    # the hold with one census and commits it. Flag off: today's path. A census red in the flush or the dependent
+    # sends that row back with the census why and keeps the clean one.
+    function Chain22h([string] $name, [bool] $defer, [string] $bContent) {
+        $r = New-Repo $name ([ordered]@{ 'G1.A' = (ContentGrader 'G1.A' 'ok'); 'G1.B' = (ContentGrader 'G1.B' 'ok') })
+        $tj = Join-Path $r '.streams\tasks.json'; $d = Get-Content $tj -Raw | ConvertFrom-Json
+        ($d.tasks | Where-Object { $_.id -eq 'G1.B' }).dependsOn = @('G1.A'); $d | ConvertTo-Json -Depth 20 | Set-Content $tj
+        Set-Census22c $r '\.txt$'
+        @{ census = @{ script = '.streams\checks\census.ps1'; paths = '\.txt$' }; drain = @{ deferCensus = $defer } } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $r '.streams\config.json')
+        [void](Build $r 'G1.A' 'A ok' 'build-1'); [void](Build $r 'G1.B' $bContent 'build-2')
+        $r
+    }
+    $r22h0 = Chain22h 'r22h0' $false 'B ok'; $repos += $r22h0
+    $o22h0 = @(& "$S\Integrate-Patch.ps1" -Repo $r22h0 -Session integ-22h)
+    Case '22h deferCensus off: the first row grades with the census and commits as today' ($o22h0[0] -eq 'INTEGRATED G1.A' -and @($o22h0 | Where-Object { $_ -like 'HELD-COMMIT*' }).Count -eq 0 -and (Get-Content -Raw (Join-Path $r22h0 '.streams\logs\G1.A.grader.main.txt')) -match 'CENSUS-' -and (git -C $r22h0 log -1 --format=%s) -like 'G1.A:*') ($o22h0 -join ' | ')
+    $r22h = Chain22h 'r22h' $true 'B ok'; $repos += $r22h
+    $head22h = git -C $r22h rev-parse HEAD
+    $o22h1 = @(& "$S\Integrate-Patch.ps1" -Repo $r22h -Session integ-22h)
+    $uc22h = Join-Path $r22h '.streams\uncommitted.json'
+    Case '22h deferCensus on: a row its dependent waits on is held integrated with no census' (@($o22h1 | Where-Object { $_ -like 'HELD-COMMIT G1.A *' }).Count -eq 1 -and (T $r22h 'G1.A').state -eq 'integrated' -and (git -C $r22h rev-parse HEAD) -eq $head22h -and (Get-Content -Raw (Join-Path $r22h '.streams\logs\G1.A.grader.main.txt')) -notmatch 'CENSUS-' -and (Test-Path $uc22h) -and (Get-Content -Raw $uc22h) -match '"holdFor":\s*"census"') ($o22h1 -join ' | ')
+    $o22h2 = @(& "$S\Integrate-Patch.ps1" -Repo $r22h -Session integ-22h)
+    $subj22h = @(git -C $r22h log --format=%s "$head22h..HEAD")
+    Case '22h the dependent flushes the hold: both rows committed, hold cleared' (@($o22h2 | Where-Object { $_ -like 'COMMITTED G1.A * (census flush)' }).Count -eq 1 -and (T $r22h 'G1.B').state -eq 'integrated' -and $subj22h.Count -eq 2 -and ($subj22h -join ',') -match 'G1\.A:' -and ($subj22h -join ',') -match 'G1\.B:' -and -not ((Test-Path $uc22h) -and (Get-Content -Raw $uc22h) -match 'G1\.A')) (($o22h2 -join ' | ') + ' :: ' + ($subj22h -join ','))
+    $r22hc = Chain22h 'r22hc' $true 'B ok MARK'; $repos += $r22hc
+    [void](& "$S\Integrate-Patch.ps1" -Repo $r22hc -Session integ-22h)
+    $o22hc = @(& "$S\Integrate-Patch.ps1" -Repo $r22hc -Session integ-22h)
+    $txb22hc = T $r22hc 'G1.B'
+    Case '22h a census red in the dependent sends it back with the census why; the held row lands' (@($o22hc | Where-Object { $_ -like 'COMMITTED G1.A *' }).Count -eq 1 -and $txb22hc.state -eq 'ticketed' -and $txb22hc.history[-1].note -match 'census CENSUS-Marker red only with this patch' -and (T $r22hc 'G1.A').state -eq 'integrated') (($o22hc -join ' | ') + " :: B=$($txb22hc.state) $($txb22hc.history[-1].note)")
+    # A flush with no later row commit of its own (the successor bounced, nothing else drainable) pushes its commits
+    # itself (kit item IN-20261207233324-7685: G48.T025 stayed local until pushed by hand).
+    $r22hp = Chain22h 'r22hp' $true 'B ok'; $repos += $r22hp
+    $bare22hp = Join-Path $Scratch 'r22hp-origin.git'
+    git init -q --bare $bare22hp
+    git -C $r22hp remote add origin $bare22hp
+    [void](& "$S\Integrate-Patch.ps1" -Repo $r22hp -Session integ-22hp -PushRef 'refs/heads/stream-test')
+    $tj22hp = Join-Path $r22hp '.streams\tasks.json'; $d22hp = Get-Content $tj22hp -Raw | ConvertFrom-Json
+    ($d22hp.tasks | Where-Object { $_.id -eq 'G1.B' }).state = 'ticketed'; $d22hp | ConvertTo-Json -Depth 20 | Set-Content $tj22hp
+    $o22hp = @(& "$S\Integrate-Patch.ps1" -Repo $r22hp -Session integ-22hp -PushRef 'refs/heads/stream-test')
+    $remote22hp = (& git -C $bare22hp rev-parse refs/heads/stream-test 2>&1) | Select-Object -First 1
+    $local22hp = (& git -C $r22hp rev-parse HEAD) | Select-Object -First 1
+    Case '22h a flush with nothing else to drain pushes its commits' (@($o22hp | Where-Object { $_ -like 'COMMITTED G1.A * (census flush)' }).Count -eq 1 -and @($o22hp | Where-Object { $_ -like 'PUSHED CENSUS-FLUSH G1.A *' }).Count -eq 1 -and $remote22hp -eq $local22hp) (($o22hp -join ' | ') + " :: remote $remote22hp local $local22hp")
     # ---- 23. the reaper: an integrated worktree goes, a live builder's stays, and a refusal never deletes
     $r23 = New-Repo 'r23' ([ordered]@{ 'G1.A' = (ContentGrader 'G1.A' 'ok'); 'G1.B' = (ContentGrader 'G1.B' 'ok') }); $repos += $r23
     $wtA23 = Build $r23 'G1.A' 'ok' 'build-1'
@@ -784,6 +827,68 @@ try {
         $what = if ($k -eq 'b') { 'written after the claim' } else { 'written inside the quiet period' }
         Case "reaper keeps a superseded copy with a file $what" ((Test-Path (Join-Path $deepK 'Edit.cs')) -and (($oK -join ' ') -match "KEPT G1\.A .*wrong tree")) "$deadK out=$($oK -join ' | ')"
     }
+
+    # ---- 26p. a superseded copy a detached run executes from is kept (kit item IN-20261206202223-5152). On 2026-12-06
+    # a builder released G21.T113 to ticketed while its live run (started detached) still ran out of the first tree;
+    # the next holder laid a new tree, and the watchdog reaped the first as a superseded copy: the run wrote no file in
+    # it, so the newest-file rule could not see it, and its tree was emptied mid-run.
+    $rP = New-Repo 'r26p' ([ordered]@{ 'G1.A' = (ContentGrader 'G1.A' 'ok') }); $repos += $rP
+    $deadP = Build $rP 'G1.A' 'ok' 'build-26pa'
+    [void](& "$S\Update-Task.ps1" -Repo $rP -Task G1.A -Role integrate -Session integ-26p -To ticketed -Note 'test: bounced')
+    $liveP = Build $rP 'G1.A' 'ok' 'build-26pb'
+    Get-ChildItem $deadP -Recurse -File -Force | ForEach-Object { $_.LastWriteTime = (Get-Date).AddHours(-2) }
+    (Get-Item $deadP).LastWriteTime = (Get-Date).AddHours(-2)
+    $docP = J $rP
+    ($docP.tasks | Where-Object { $_.id -eq 'G1.A' }).state = 'building'
+    ($docP.tasks | Where-Object { $_.id -eq 'G1.A' }).claim = @{ role = 'build'; session = 'build-26pb'
+        at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); beat = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    Set-Content -Path (Join-Path $rP '.streams\tasks.json') -Encoding utf8 -Value ($docP | ConvertTo-Json -Depth 50)
+    $runP = Start-Process pwsh -ArgumentList '-NoProfile', '-Command', "Start-Sleep -Seconds 300 # run out of $deadP" -WindowStyle Hidden -PassThru
+    try {
+        Start-Sleep -Seconds 2
+        $oP = @(& "$S\Invoke-Watchdog.ps1" -Repo $rP -Session status-26p)
+    } finally { Stop-Process -Id $runP.Id -Force -ErrorAction SilentlyContinue }
+    Case 'reaper keeps a superseded copy a process runs out of' ((Test-Path $deadP) -and (($oP -join ' ') -match "KEPT G1\.A .*process")) "$deadP out=$($oP -join ' | ')"
+
+    # ---- 26q. an impact-retest tree is kept while its group is open (kit item IN-20261207164005-a5a1). On 2026-12-07
+    # the watchdog reaped G35-impact as an orphan about 16 min after its Invoke-ImpactRetest -Tree run ended, so -Retry
+    # had no tree at the same HEAD. A <G>-impact directory beside <G>.impact.txt, and the path <G>.impact.tree records,
+    # are kept; a plain orphan beside them still goes.
+    $rQ = New-Repo 'r26q' ([ordered]@{ 'G1.A' = (ContentGrader 'G1.A' 'ok') }); $repos += $rQ
+    $wtQ = Build $rQ 'G1.A' 'ok' 'build-26q'
+    $rootQ = Split-Path $wtQ
+    $byNameQ = Join-Path $rootQ 'G1-impact'; $byRecQ = Join-Path $rootQ 'impact-elsewhere-26q'; $junkQ = Join-Path $rootQ 'junk-orphan-26q'
+    foreach ($d in @($byNameQ, $byRecQ, $junkQ)) {
+        $null = git -C $rQ worktree add --detach $d 2>&1
+        Set-Content -LiteralPath (Join-Path $d 'f.txt') -Value 'x'
+        (Get-Item (Join-Path $d 'f.txt')).LastWriteTime = (Get-Date).AddHours(-2); (Get-Item $d).LastWriteTime = (Get-Date).AddHours(-2)
+    }
+    Set-Content -LiteralPath (Join-Path $rQ '.streams\logs\G1.impact.txt') -Value 'IMPACT-RETEST G1 head abc dirty-files 0 started 2026-12-07T13:00:00Z'
+    Set-Content -LiteralPath (Join-Path $rQ '.streams\logs\G1.impact.tree') -Value $byRecQ
+    $oQ = @(& "$S\Invoke-Watchdog.ps1" -Repo $rQ -Session status-26q)
+    Case 'reaper keeps a <G>-impact tree while the group is open' (Test-Path $byNameQ) "$byNameQ went: $($oQ -join ' | ')"
+    Case 'reaper keeps the tree <G>.impact.tree records' (Test-Path $byRecQ) "$byRecQ went: $($oQ -join ' | ')"
+    Case 'reaper still takes a plain orphan beside them' (-not (Test-Path $junkQ)) "$junkQ survived: $($oQ -join ' | ')"
+
+    # ---- 26r. a tree deleted while the watchdog walks it (kit item IN-20261207230933-0eac). On 2026-12-07 runners removed
+    # two worktrees during the 18:09 EST tick, and a recursive Get-ChildItem threw a terminating Win32Exception, whatever
+    # its -ErrorAction, which ended the whole pass. A shim stands in for the race: every walk of the orphan throws.
+    $rR = New-Repo 'r26r' ([ordered]@{ 'G1.A' = (ContentGrader 'G1.A' 'ok') }); $repos += $rR
+    $wtR = Build $rR 'G1.A' 'ok' 'build-26r'
+    $orphR = Join-Path (Split-Path $wtR) 'walk-throw-26r'
+    $null = git -C $rR worktree add --detach $orphR 2>&1
+    Set-Content -LiteralPath (Join-Path $orphR 'f.txt') -Value 'x'
+    (Get-Item (Join-Path $orphR 'f.txt')).LastWriteTime = (Get-Date).AddHours(-2); (Get-Item $orphR).LastWriteTime = (Get-Date).AddHours(-2)
+    $oR = @(& {
+        function Get-ChildItem {
+            if ((($args | ForEach-Object { "$_" }) -join ' ') -match 'walk-throw-26r') {
+                throw [System.ComponentModel.Win32Exception]::new(2, 'The system cannot find the file specified.')
+            }
+            Microsoft.PowerShell.Management\Get-ChildItem @args
+        }
+        try { & "$S\Invoke-Watchdog.ps1" -Repo $rR -Session status-26r } catch { "THREW-26r $_" }
+    })
+    Case 'watchdog pass survives a tree that changes under its walk' ((-not (($oR -join ' ') -match 'THREW-26r')) -and (Test-Path $orphR)) "exists=$(Test-Path $orphR) out=$($oR -join ' | ')"
 
     # ---- 26d. a live build claim with no recorded tree yet (kit item IN-20261107200918-086a). A pre-stage claims the row,
     # then fails or takes a moment before New-TaskWorktree records base. G26.T309 bounced that way every 8 minutes and left
@@ -1949,6 +2054,21 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     [void](& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-integrate -Id $ii40 -Status done -By 'integ-40' -Note 'test: closed')
     $ci40 = & "$S\Claim-Task.ps1" -Repo $r40 -Role build -Session 'build-40f' | ConvertFrom-Json
     Case 'claim churn: a closed stream-integrate item parks nothing' ($ci40.id -eq 'G1.A') "claimed $($ci40.id)"
+    # A HELD item whose until is ahead parks its row with no age limit: a builder released its row while a detached run it
+    # started still ran, and the next unit re-claimed the row at once and laid a tree beside the live run (kit item
+    # IN-20261206204608-06f5). Once the until passes the item reads open again and the row is claimable.
+    [void](& "$S\Update-Task.ps1" -Repo $r40 -Task 'G1.A' -Role build -Session 'build-40f' -To ticketed -Release -Note 'test: released while a detached run lives')
+    $sh40 = @(& "$S\Send-InboxItem.ps1" -Repo $r40 -To stream-build -From 'build-40f' -Kind request -Task 'G1.A' -Ask 'test: poll the detached run log' -Evidence '-')
+    $hi40 = @($sh40 -join ' ' -split ' ' | Where-Object { $_ -like 'IN-*' })[0]
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-build -Id $hi40 -Status taken -By 'build-40f')
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-build -Id $hi40 -Status held -By 'build-40f' -Until ((Get-Date).ToUniversalTime().AddMinutes(30).ToString('o')) -Note 'run ends later')
+    $nh40 = @(& "$S\Claim-Task.ps1" -Repo $r40 -Role build -Session 'build-40g' 3>&1 2>&1) -join ' '
+    Case 'claim churn: a HELD item whose until is ahead parks its row' (($nh40 -match 'NONE') -and ((T $r40 'G1.A').state -eq 'ticketed')) $nh40
+    $ib40h = Join-Path $r40 '.streams\inbox\stream-build.md'
+    $past40 = (Get-Date).ToUniversalTime().AddMinutes(-1).ToString('o')
+    [IO.File]::WriteAllLines($ib40h, @([IO.File]::ReadAllLines($ib40h) | ForEach-Object { if ($_ -match "^- $hi40 \|.*\| held \|") { $_ -replace 'until: \S+', "until: $past40" } else { $_ } }))
+    $ph40 = & "$S\Claim-Task.ps1" -Repo $r40 -Role build -Session 'build-40h' | ConvertFrom-Json
+    Case 'claim churn: a held item whose until passed parks nothing' ($ph40.id -eq 'G1.A') "claimed $($ph40.id)"
 
     # ---- 26. A NON-GATE ROW THAT DEPENDS ON ITS OWN GROUP'S INTEGRATION TASK DEADLOCKS THE GROUP. stream-integrate
     # claims the integration task once every code, docs and mockup row in the group is integrated, and Claim-Task.ps1
@@ -5059,6 +5179,19 @@ if ($res -match 'Failed') { exit 1 } else { exit 0 }
     $it100d = @(Read-InboxItems (Join-Path $r100 '.streams\inbox\stream-build.md') | Where-Object { $_.id -eq $id100 })
     Case '100d an open inbox item is taken in the unit''s name before any claim: the packet is the item and no row is claimed' ((-not $e100d) -and $id100 -and $md100d -match "## Inbox item $id100 \(TAKEN in your name" -and $md100d -notmatch '## Task ' -and $claimed100d.Count -eq 0 -and (($o100d -join "`n") -match "PRESTAGE build-\S+ took inbox item $id100")) "err='$e100d' sent='$sent100' claimed=$($claimed100d.Count) md=$(& $short $md100d 200) out=$($o100d -join ' | ')"
     Case '100d the item a unit ends holding is re-opened by the runner' ($it100d.Count -eq 1 -and $it100d[0].status -eq 'open' -and (($o100d -join "`n") -match "REOPENED $id100")) "status=$(if ($it100d.Count) { $it100d[0].status }) out=$($o100d -join ' | ')"
+    # (d2) kit item IN-20261207092804-3318: an item whose row another live item holds is not offered to a new unit
+    $sa100 = @(& "$S\Send-InboxItem.ps1" -Repo $r100 -To stream-build -From test-100 -Kind request -Ask 'G1.R: first item' -Task G1.R) -join ' '
+    $ida100 = if ($sa100 -match 'SENT (\S+)') { $Matches[1] } else { '' }
+    $sb100 = @(& "$S\Send-InboxItem.ps1" -Repo $r100 -To stream-build -From test-100 -Kind request -Ask 'G1.R: second item' -Task G1.R) -join ' '
+    $idb100 = if ($sb100 -match 'SENT (\S+)') { $Matches[1] } else { '' }
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r100 -Skill stream-build -Id $ida100 -Status taken -By build-other-100)
+    $o100d2 = @(); $e100d2 = ''
+    try { $o100d2 = @(& "$S\Start-StreamRunner.ps1" -Repo $r100 -Role build -IntervalSeconds 1 -DryRun) } catch { $e100d2 = ("$_" -split "`n")[0] }
+    $j100d2 = $o100d2 -join "`n"
+    Case '100d2 an open item whose row another live taken item names is not actionable: the gate offers neither it nor the older open item' ((-not $e100d2) -and $ida100 -and $idb100 -and $j100d2 -notmatch [regex]::Escape($idb100) -and $j100d2 -notmatch [regex]::Escape($id100) -and $j100d2 -notmatch 'inbox \d+ actionable') "err='$e100d2' out=$(& $short $j100d2 400)"
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r100 -Skill stream-build -Id $ida100 -Status done -By build-other-100 -Note 'test 100d2 done')
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r100 -Skill stream-build -Id $idb100 -Status taken -By test-100)
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r100 -Skill stream-build -Id $idb100 -Status done -By test-100 -Note 'test 100d2 done')
     # (e) and (f)
     $cfg100 = Join-Path $r100c '.streams\config.json'
     $cj100 = if (Test-Path $cfg100) { Get-Content -Raw $cfg100 | ConvertFrom-Json -AsHashtable } else { $null }
@@ -5757,6 +5890,46 @@ if ($st -eq 'expected') { exit 0 } else { "STREAM_T107='$env:STREAM_T107'"; exit
     Case '112d probe b: a probe the limit rejects keeps the hold and stamps probedAt' ($b112d.v -match 'HELD' -and $b112d.held -and $b112d.hold -and [string]$b112d.hold['probedAt'] -and [string]$b112d.hold['probedBy'] -eq 'runner-112d') "v=$($b112d.v) held=$($b112d.held)"
     Case '112d probe c: inside the interval since probedAt no probe call is made' ($c112d.v -match 'SKIP' -and -not $c112d.called -and $c112d.held) "v=$($c112d.v) called=$($c112d.called)"
     Case '112d probe d: STREAM_RUNNER_QUOTA_PROBE_SECONDS=0 never probes' ($d112d.v -match 'OFF' -and -not $d112d.called -and $d112d.held) "v=$($d112d.v) called=$($d112d.called)"
+    # ---- 112e. A pre-stage whose worktree step fails without a throw (WORKTREE-FAILED) leaves no claim behind (kit item
+    # IN-20261208000200-3ca2: two rows sat building under a session no unit ran, unclaimable for the build limit). A kit
+    # copy whose New-TaskWorktree.ps1 prints a line and exits 1 stands in for the failure.
+    $k112e = Join-Path $Scratch 'kit112e'; $s112e = Join-Path $k112e 'skills\stream-kit\scripts'
+    Remove-Item -LiteralPath $k112e -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Path $s112e -Force | Out-Null
+    Copy-Item -Path "$S\*" -Destination $s112e -Recurse -Force
+    $lib112e = Join-Path $S '..\..\..\lib'; if (Test-Path -LiteralPath $lib112e) { Copy-Item -LiteralPath (Resolve-Path $lib112e).Path -Destination (Join-Path $k112e 'lib') -Recurse -Force }
+    Set-Content -LiteralPath (Join-Path $s112e 'New-TaskWorktree.ps1') -Value @("param([string]`$Repo, [string]`$Task, [string]`$Session, [string]`$WorktreeRoot = '')", "'stub112e: no worktree made'", 'exit 1')
+    $r112e = New-Repo 'runner112e' ([ordered]@{ 'G1.E' = (ContentGrader 'G1.E' 'done') }); $repos += $r112e
+    $env:STREAM_RUNNER_AI = $ai112; $env:STREAM_RUNNER_CLAUDE = $cl112
+    $job112e = Start-ThreadJob -ScriptBlock { param($s, $r) & "$s\Start-StreamRunner.ps1" -Repo $r -Role build -Live -IntervalSeconds 1 -MaxRuns 1 } -ArgumentList $s112e, $r112e
+    $done112e = Wait-Job $job112e -Timeout 180
+    $o112e = @(Receive-Job $job112e -Keep -ErrorAction SilentlyContinue); Stop-Job $job112e -ErrorAction SilentlyContinue; Remove-Job $job112e -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:\STREAM_RUNNER_AI, Env:\STREAM_RUNNER_CLAUDE -ErrorAction SilentlyContinue
+    $t112e = $o112e -join "`n"
+    $row112e = @((Get-Content -Raw (Join-Path $r112e '.streams\tasks.json') | ConvertFrom-Json -AsHashtable).tasks | Where-Object { $_.id -eq 'G1.E' })[0]
+    Case '112e a WORKTREE-FAILED pre-stage releases its claim: the row is ticketed again with no claim, and the runner says RELEASED' ([bool]$done112e -and $t112e -match 'WORKTREE-FAILED G1\.E' -and $t112e -match 'RELEASED G1\.E' -and $row112e -and $row112e.state -eq 'ticketed' -and -not $row112e.claim) "finished=$([bool]$done112e) state=$($row112e.state) claim=$($row112e.claim | ConvertTo-Json -Compress) out=$($o112e -join ' | ')"
+    # ---- 112f. A pre-stage that stays "busy" (a file a leftover process keeps open) is not retried for ever: past
+    # STREAM_RUNNER_BUSY_MAX busy pre-stages in a row it is a failed run with a BACKOFF, and every pre-stage line is in
+    # .streams\logs\runner\prestage.log (kit item IN-20261208020425-b7f2: G45.T024 looped 13 times in 18 min). A kit
+    # copy whose New-TaskWorktree.ps1 throws a sharing violation stands in for the held file; a STOP file ends the run.
+    $k112f = Join-Path $Scratch 'kit112f'; $s112f = Join-Path $k112f 'skills\stream-kit\scripts'
+    Remove-Item -LiteralPath $k112f -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Path $s112f -Force | Out-Null
+    Copy-Item -Path "$S\*" -Destination $s112f -Recurse -Force
+    $lib112f = Join-Path $S '..\..\..\lib'; if (Test-Path -LiteralPath $lib112f) { Copy-Item -LiteralPath (Resolve-Path $lib112f).Path -Destination (Join-Path $k112f 'lib') -Recurse -Force }
+    Set-Content -LiteralPath (Join-Path $s112f 'New-TaskWorktree.ps1') -Value @("param([string]`$Repo, [string]`$Task, [string]`$Session, [string]`$WorktreeRoot = '')", "throw 'stub112f: The process cannot access the file x.log because it is being used by another process.'")
+    $r112f = New-Repo 'runner112f' ([ordered]@{ 'G1.F' = (ContentGrader 'G1.F' 'done') }); $repos += $r112f
+    $log112f = Join-Path $r112f '.streams\logs\runner\prestage.log'; $stop112f = Join-Path $r112f '.streams\runners\STOP'
+    $env:STREAM_RUNNER_AI = $ai112; $env:STREAM_RUNNER_CLAUDE = $cl112
+    $env:STREAM_RUNNER_BUSY_RETRY_SECONDS = '1'; $env:STREAM_RUNNER_BUSY_MAX = '2'
+    $job112f = Start-ThreadJob -ScriptBlock { param($s, $r) & "$s\Start-StreamRunner.ps1" -Repo $r -Role build -Live -IntervalSeconds 1 -MaxRuns 1 } -ArgumentList $s112f, $r112f
+    $w112f = 0; while ($w112f -lt 120 -and -not ((Test-Path $log112f) -and ((Get-Content -Raw $log112f) -match 'BUSY-LIMIT'))) { Start-Sleep -Seconds 1; $w112f++ }
+    New-Item -ItemType Directory -Path (Split-Path $stop112f) -Force | Out-Null; Set-Content -LiteralPath $stop112f -Value 'stop 112f'
+    $done112f = Wait-Job $job112f -Timeout 90
+    $o112f = @(Receive-Job $job112f -Keep -ErrorAction SilentlyContinue); Stop-Job $job112f -ErrorAction SilentlyContinue; Remove-Job $job112f -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:\STREAM_RUNNER_AI, Env:\STREAM_RUNNER_CLAUDE, Env:\STREAM_RUNNER_BUSY_RETRY_SECONDS, Env:\STREAM_RUNNER_BUSY_MAX -ErrorAction SilentlyContinue
+    $t112f = $o112f -join "`n"; $l112f = if (Test-Path $log112f) { Get-Content -Raw $log112f } else { '' }
+    Case '112f a pre-stage busy STREAM_RUNNER_BUSY_MAX times in a row backs off as a failed run, and prestage.log holds the lines' ([bool]$done112f -and @([regex]::Matches($t112f, 'PRESTAGE-BUSY')).Count -eq 2 -and @([regex]::Matches($t112f, 'BUSY-RETRY')).Count -eq 1 -and $t112f -match 'BACKOFF \d+ s' -and $l112f -match 'PRESTAGE-BUSY build-\S+ : stub112f' -and $l112f -match 'BUSY-LIMIT 2 : ') "finished=$([bool]$done112f) waited=$w112f log=$l112f out=$($o112f -join ' | ')"
     # ---- 113. Add-Tasks.ps1 on a board-sized release finishes well inside the 120 s lock break limit (kit item
     # IN-20261010174706-ed53: an 81-row release ran 15 min under the lock, because the dependency chain was walked
     # twice, rebuilding an id table over the whole board, for every (new row, open row) pair before the write sets were

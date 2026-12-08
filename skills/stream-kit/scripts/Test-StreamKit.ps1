@@ -2204,7 +2204,55 @@ sys.exit(0 if ok else 1)
         $bt3 = New-BatchRepo 'bt3repo' @('a.txt', 'ids.yaml', 'src/Composition/Reg.cs', 'd.txt')
         $bt3Out = @(& "$S\Integrate-Patch.ps1" -Repo $bt3 -Session integ-bt3repo)
         $bt3States = @('B1.R1', 'B1.R2', 'B1.R3', 'B1.R4' | ForEach-Object { (T $bt3 $_).state })
-        Case 'BATCH: id-register and composition rows stay out of the batch and stay built' (@($bt3Out | Where-Object { $_ -like 'COMMITTED B1.R*' }).Count -eq 2 -and @($bt3Out | Where-Object { $_ -like 'PUSH* BATCH B1.R1,B1.R4 *' }).Count -eq 1 -and ($bt3States -join ',') -eq 'integrated,built,built,integrated') ($bt3Out -join ' | ')
+        Case 'BATCH: an id-register row stays out of the batch and built; a composition row joins it' (@($bt3Out | Where-Object { $_ -like 'COMMITTED B1.R*' }).Count -eq 3 -and @($bt3Out | Where-Object { $_ -like 'PUSH* BATCH B1.R1,B1.R3,B1.R4 *' }).Count -eq 1 -and ($bt3States -join ',') -eq 'integrated,built,integrated,integrated') ($bt3Out -join ' | ')
+        # Two rows editing one composition file far apart batch together when the combined patch applies; the shared
+        # file lands in the first commit and the second row commits only what is left (kit item IN-20261206193032-6af0).
+        $bt5 = New-BatchRepo 'bt5repo' @('a.txt', 'b.txt')
+        $bt5Reg = Join-Path $bt5 'src\Composition\Reg.cs'; New-Item -ItemType Directory -Path (Split-Path $bt5Reg) -Force | Out-Null
+        Set-Content $bt5Reg (1..14 | ForEach-Object { "line $_" }); git -C $bt5 add -A -- src; git -C $bt5 commit -q -m reg -- src
+        foreach ($k in 1, 2) {
+            $id5 = "B1.R$k"; $pf5 = Join-Path $bt5 ".streams\patches\$id5.patch"
+            $own5 = if ($k -eq 1) { 'a.txt' } else { 'b.txt' }
+            $regLines = @(1..14 | ForEach-Object { "line $_" }); $regLines[$(if ($k -eq 1) { 1 } else { 12 })] = "line edited by $id5"
+            $tmp5 = Join-Path $Scratch "bt5-wt$k"; if (Test-Path $tmp5) { Remove-Item -Recurse -Force $tmp5 }
+            git -C $bt5 worktree add -q --detach $tmp5 HEAD
+            Set-Content (Join-Path $tmp5 $own5) "$own5 DONE-$k"; Set-Content (Join-Path $tmp5 'src\Composition\Reg.cs') $regLines
+            @(git -C $tmp5 diff --binary HEAD) | Set-Content -Encoding utf8NoBOM $pf5
+            git -C $bt5 worktree remove --force $tmp5
+        }
+        $bt5Out = @(& "$S\Integrate-Patch.ps1" -Repo $bt5 -Session integ-bt5repo)
+        $bt5Reg2 = Get-Content $bt5Reg
+        Case 'BATCH: two rows sharing a composition file batch together and both land' (@($bt5Out | Where-Object { $_ -like 'PUSH* BATCH B1.R1,B1.R2 *' }).Count -eq 1 -and ($bt5Reg2 -contains 'line edited by B1.R1') -and ($bt5Reg2 -contains 'line edited by B1.R2') -and -not @(git -C $bt5 status --porcelain -- src a.txt b.txt).Count -and (T $bt5 'B1.R2').state -eq 'integrated') ($bt5Out -join ' | ')
+        # BATCH LANES (kit item IN-20261206201822-cb39): drain.batchLanes N > 1 grades the batch rows at once, lane 1 on
+        # main (the last row, with the census) and the others in detached trees of main as graded; the red row named is
+        # the lowest batch index, and every lane tree is removed after.
+        function Set-LaneCase([string] $r, [int] $lanes, [string[]] $files, [int] $sleep) {
+            $cfgPath = Join-Path $r '.streams\config.json'; $cfg = Get-Content -Raw $cfgPath | ConvertFrom-Json -AsHashtable
+            $cfg['drain'] = @{ batchMax = 3; batchLanes = $lanes }; $cfg | ConvertTo-Json -Depth 10 | Set-Content $cfgPath
+            $n = 0
+            foreach ($x in $files) {
+                $n++; $gp = Join-Path $r ".streams\graders\B1.R$n.ps1"
+                if ((Get-Content -Raw $gp) -match 'always red') { continue }
+                Set-Content -Encoding utf8 $gp ('param([string]$Root)' + "`nStart-Sleep $sleep`n" + '$f = Join-Path $Root ' + "'$x'`n" + 'if ((Test-Path $f) -and ((Get-Content -Raw $f) -match ' + "'DONE-$n')) { 'PASS C1'; exit 0 } else { 'FAIL C1'; exit 1 }")
+            }
+        }
+        $bt6 = New-BatchRepo 'bt6repo' @('a.txt', 'b.txt')
+        Set-LaneCase $bt6 2 @('a.txt', 'b.txt') 10
+        $bt6Pre = @(git -C $bt6 worktree list --porcelain | Where-Object { $_ -like 'worktree *' }).Count
+        $bt6Sw = [Diagnostics.Stopwatch]::StartNew()
+        $bt6Out = @(& "$S\Integrate-Patch.ps1" -Repo $bt6 -Session integ-bt6repo)
+        $bt6Sw.Stop()
+        $bt6Trees = @(git -C $bt6 worktree list --porcelain | Where-Object { $_ -like 'worktree *' }).Count
+        Case 'BATCH LANES: two rows grade in two lanes at once, both commit, the lane tree is removed' (@($bt6Out | Where-Object { $_ -like 'BATCH-LANES 2 1:B1.R2 2:B1.R1*' }).Count -eq 1 -and @($bt6Out | Where-Object { $_ -like 'COMMITTED B1.R*' }).Count -eq 2 -and $bt6Sw.Elapsed.TotalSeconds -lt 18 -and $bt6Trees -eq $bt6Pre -and (T $bt6 'B1.R1').state -eq 'integrated' -and (T $bt6 'B1.R2').state -eq 'integrated') ("$([int]$bt6Sw.Elapsed.TotalSeconds) s trees $bt6Trees of $bt6Pre :: " + ($bt6Out -join ' | '))
+        $bt7 = New-BatchRepo 'bt7repo' @('a.txt', 'b.txt', 'c.txt') @('b.txt')
+        Set-LaneCase $bt7 3 @('a.txt', 'b.txt', 'c.txt') 1
+        $bt7Pre = @(git -C $bt7 worktree list --porcelain | Where-Object { $_ -like 'worktree *' }).Count
+        $bt7Out = @(& "$S\Integrate-Patch.ps1" -Repo $bt7 -Session integ-bt7repo)
+        Case 'BATCH LANES: a red row in lane 3 is named and the batch reverses' (@($bt7Out | Where-Object { $_ -like 'BATCH-LANES 3 *' }).Count -eq 1 -and @($bt7Out | Where-Object { $_ -like 'BATCH-RED B1.R1,B1.R2,B1.R3 (red: B1.R2)*' }).Count -eq 1 -and @(git -C $bt7 worktree list --porcelain | Where-Object { $_ -like 'worktree *' }).Count -eq $bt7Pre) ($bt7Out -join ' | ')
+        $bt8 = New-BatchRepo 'bt8repo' @('a.txt', 'b.txt', 'c.txt') @('a.txt', 'b.txt')
+        Set-LaneCase $bt8 3 @('a.txt', 'b.txt', 'c.txt') 1
+        $bt8Out = @(& "$S\Integrate-Patch.ps1" -Repo $bt8 -Session integ-bt8repo)
+        Case 'BATCH LANES: red rows in two lanes name the lowest batch index' (@($bt8Out | Where-Object { $_ -like 'BATCH-LANES 3 *' }).Count -eq 1 -and @($bt8Out | Where-Object { $_ -like 'BATCH-RED B1.R1,B1.R2,B1.R3 (red: B1.R1)*' }).Count -eq 1) ($bt8Out -join ' | ')
     } finally { $env:STREAM_PUSH_REF = $prevPushRef }
     Case 'BATCH: the default drain.batchMax 1 writes no batch patch' (-not @(Get-ChildItem (Join-Path $seR '.streams\patches') -Filter 'batch-*' -ErrorAction SilentlyContinue).Count -and -not @(Get-ChildItem (Join-Path $iaR '.streams\patches') -Filter 'batch-*' -ErrorAction SilentlyContinue).Count)
 
@@ -2480,7 +2528,79 @@ Add-NightlyYieldNotice `$P ([datetime]'2026-10-22T08:00:00')
     $prLeft = @(Get-ChildItem $prRd -Directory | ForEach-Object Name | Sort-Object)
     $prFiles = @(Get-ChildItem $prRd -File).Count
     Case 'prune deletes the folders of old finished runs of closed groups and keeps every record, results file and other folder' ((($prRun -join ' | ') -match 'PRUNE-DONE runs 2 ') -and ($prLeft -join ',') -eq 'run-P1-2,run-P1-3,run-P1-4,run-P1-5,run-P9-1' -and $prFiles -eq 9 -and (Get-Content (Join-Path $prRepo '.streams\decisions.md') -Raw) -match 'Prune-SuiteRuns: deleted 2') (($prRun -join ' | ') + ' / left ' + ($prLeft -join ',') + " files $prFiles")
-    # Get-Task on a board of thousands of rows: a dependency walk calls it once per edge, so a board scan per call made
+    # Invoke-ImpactRetest.ps1 -Lanes 2 runs two row checks at once, the second in a worktree of HEAD plus the tracked
+    # dirty diff, and writes the lines in row id order (kit item IN-20261206082715-de8b).
+    $irRepo = Join-Path $Scratch 'impactlanes'
+    New-Item -ItemType Directory -Path $irRepo -Force | Out-Null
+    git -C $irRepo init -q -b main
+    [IO.File]::WriteAllText((Join-Path $irRepo 'a.txt'), 'clean')
+    git -C $irRepo add a.txt; git -C $irRepo -c user.email=t@t -c user.name=t commit -q -m init
+    [IO.File]::WriteAllText((Join-Path $irRepo 'a.txt'), 'dirty')
+    & "$S\Init-Streams.ps1" -Repo $irRepo | Out-Null
+    $irTasks = Join-Path $irRepo '.streams\tasks.json'
+    $irDoc = Get-Content $irTasks -Raw | ConvertFrom-Json -AsHashtable
+    $irDoc.groups = @(@{ id = 'L1'; state = 'integrating' })
+    $irDoc.tasks = @(foreach ($n in 1, 2) { @{ id = "L1.T00$n"; group = 'L1'; kind = 'code'; state = 'integrated'; title = "lane row $n"; writeSet = @("src/f$n.cs"); dependsOn = @(); history = @() } })
+    [IO.File]::WriteAllText($irTasks, ($irDoc | ConvertTo-Json -Depth 20))
+    New-Item -ItemType Directory -Path (Join-Path $irRepo '.streams\checks') -Force | Out-Null
+    foreach ($n in 1, 2) { [IO.File]::WriteAllText((Join-Path $irRepo ".streams\checks\L1.T00$n.ps1"), "param([string] `$Root)`nStart-Sleep -Seconds 10`nif ((Get-Content -Raw (Join-Path `$Root 'a.txt')) -ne 'dirty') { 'FAIL not dirty'; exit 1 }`nexit 0") }
+    $irSw = [Diagnostics.Stopwatch]::StartNew()
+    $irOut = @(& pwsh -NoProfile -File "$S\Invoke-ImpactRetest.ps1" -Repo $irRepo -Group L1 -Lanes 2 2>&1 | ForEach-Object { [string]$_ })
+    $irSecs = $irSw.Elapsed.TotalSeconds
+    $irLog = @(Get-Content (Join-Path $irRepo '.streams\logs\L1.impact.txt') -ErrorAction SilentlyContinue)
+    $irBody = @($irLog | Where-Object { $_ -match '^(PASS|FAIL) ' } | ForEach-Object { ($_ -split ' ')[0..1] -join ' ' })
+    $irWt = @(git -C $irRepo worktree list).Count
+    Case 'impact retest -Lanes 2 runs the checks at once on HEAD plus the dirty diff, lines in id order, lane tree removed' (($irBody -join ',') -eq 'PASS L1.T001,PASS L1.T002' -and $irSecs -lt 19 -and $irWt -eq 1 -and ($irLog -join ' ') -match 'SUMMARY L1 rows 2 classes 0 pass 2 fail 0') ("$([int]$irSecs)s wt $irWt / " + ($irLog -join ' | ') + ' / ' + (($irOut | Select-Object -Last 3) -join ' | '))
+    # A check naming playwright or Tests.E2E stays in lane 1: a lane tree has no ignored e2e stack env file
+    # (tests\Tests.E2E\.auth\e2e-stack\compose.env), so its preflight failed there (kit item IN-20261208002501-78c2).
+    $irRoots = Join-Path $Scratch 'impactlanes-roots'
+    New-Item -ItemType Directory -Path $irRoots -Force | Out-Null
+    foreach ($n in 1, 2) {
+        $irCmt = $(if ($n -eq 2) { "# npx playwright test tests/dial/launch.spec.ts (Tests.E2E)`n" } else { '' })
+        [IO.File]::WriteAllText((Join-Path $irRepo ".streams\checks\L1.T00$n.ps1"), "param([string] `$Root)`n$irCmt[IO.File]::WriteAllText('$irRoots\T00$n.txt', `$Root)`nexit 0")
+    }
+    $null = @(& pwsh -NoProfile -File "$S\Invoke-ImpactRetest.ps1" -Repo $irRepo -Group L1 -Lanes 2 2>&1)
+    $irPwRoot = (Get-Content -Raw -LiteralPath "$irRoots\T002.txt" -ErrorAction SilentlyContinue)
+    $irFreeRoot = (Get-Content -Raw -LiteralPath "$irRoots\T001.txt" -ErrorAction SilentlyContinue)
+    Case 'impact retest -Lanes 2 keeps a playwright / Tests.E2E check in lane 1 (the -Tree), other rows in a lane tree' ([IO.Path]::GetFullPath([string]$irPwRoot).TrimEnd('\') -eq [IO.Path]::GetFullPath($irRepo).TrimEnd('\') -and [string]$irFreeRoot -and [IO.Path]::GetFullPath([string]$irFreeRoot).TrimEnd('\') -ne [IO.Path]::GetFullPath($irRepo).TrimEnd('\')) "playwright row root '$irPwRoot' free row root '$irFreeRoot' repo '$irRepo'"    # A failing check that keeps one line per test and deletes its trx under the temp folder still leaves the trx and
+    # its whole output under .streams\logs\<G>.impact\<row>\<stamp>\; a passing row leaves nothing (kit item
+    # IN-20261206130639-6689).
+    [IO.File]::WriteAllText((Join-Path $irRepo '.streams\checks\L1.T001.ps1'), @'
+param([string] $Root)
+$results = Join-Path ([IO.Path]::GetTempPath()) ('ev-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $results -Force
+[IO.File]::WriteAllText((Join-Path $results 'I1.trx'), '<TestRun><Message>threw exception: FULL-STACK-MARKER at Some.Method()</Message></TestRun>')
+Start-Sleep -Milliseconds 300
+'FAIL I1: threw exception:'
+'detail line OUTPUT-MARKER'
+"CHILD-TEMP $([IO.Path]::GetTempPath())"
+Remove-Item $results -Recurse -Force
+exit 1
+'@)
+    $evOut = @(& pwsh -NoProfile -File "$S\Invoke-ImpactRetest.ps1" -Repo $irRepo -Group L1 2>&1 | ForEach-Object { [string]$_ })
+    $evDir = Join-Path $irRepo '.streams\logs\L1.impact'
+    $evTrx = @(Get-ChildItem -LiteralPath (Join-Path $evDir 'L1.T001') -Recurse -Filter *.trx -File -ErrorAction SilentlyContinue)
+    $evOutFile = @(Get-ChildItem -LiteralPath (Join-Path $evDir 'L1.T001') -Recurse -Filter output.txt -File -ErrorAction SilentlyContinue)
+    $evTrxOk = $evTrx.Count -eq 1 -and (Get-Content -Raw -LiteralPath $evTrx[0].FullName) -match 'FULL-STACK-MARKER'
+    $evOutOk = $evOutFile.Count -eq 1 -and (Get-Content -Raw -LiteralPath $evOutFile[0].FullName) -match 'OUTPUT-MARKER'
+    $evPassLeft = Test-Path -LiteralPath (Join-Path $evDir 'L1.T002')
+    $evLine = @(Get-Content (Join-Path $irRepo '.streams\logs\L1.impact.txt') | Where-Object { $_ -like 'FAIL L1.T001 *' })
+    Case 'impact retest keeps a failed check''s deleted trx and whole output per attempt, and nothing for a pass' ($evTrxOk -and $evOutOk -and -not $evPassLeft -and $evLine.Count -eq 1 -and $evLine[0] -match '^FAIL L1\.T001 exit 1 \S+ FAIL I1: threw exception:$') ("trx $($evTrx.Count) ok $evTrxOk out $evOutOk passLeft $evPassLeft / " + ($evLine -join ' | ') + ' / ' + (($evOut | Select-Object -Last 3) -join ' | '))
+    # The child TMP/TEMP sits outside every repo and git work tree: a test that asserts its temp folder has no .git or
+    # .sln above it must not fail only under the impact retest (kit item IN-20261206163408-a8f9).
+    [IO.File]::WriteAllText((Join-Path $irRepo 'Fake.sln'), '')
+    $evOut = @(& pwsh -NoProfile -File "$S\Invoke-ImpactRetest.ps1" -Repo $irRepo -Group L1 2>&1 | ForEach-Object { [string]$_ })
+    $evOutAll = @(Get-ChildItem -LiteralPath (Join-Path $evDir 'L1.T001') -Recurse -Filter output.txt -File -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -Raw -LiteralPath $_.FullName }) -join "`n"
+    $evTemp = if ($evOutAll -match 'CHILD-TEMP (\S+)') { $Matches[1].TrimEnd('\') } else { '' }
+    $evInRepo = @()
+    for ($d = $evTemp; $d; $d = Split-Path $d) { if ((Test-Path -LiteralPath (Join-Path $d '.git')) -or @(Get-ChildItem -LiteralPath $d -Filter *.sln -File -ErrorAction SilentlyContinue).Count) { $evInRepo += $d } }
+    $evTempGone = $evTemp -and -not (Test-Path -LiteralPath $evTemp)
+    Case 'impact retest gives a check a TMP/TEMP outside every repo and git work tree and removes it after' ($evTemp -and $evTemp -ne ([IO.Path]::GetTempPath().TrimEnd('\')) -and -not $evInRepo.Count -and $evTempGone) ("temp '$evTemp' repo ancestors " + ($evInRepo -join ',') + " gone $evTempGone / " + (($evOut | Select-Object -Last 3) -join ' | '))
+    # The child TEMP below the scratch root names neither the row id nor a time stamp, so a test that asserts a path built
+    # under TEMP holds no "T1"/"T2" tag passes under the retest too (kit item IN-20261206212949-b58a).
+    $evTempRel = if ($evTemp -match '\\impact\\(.+)$') { $Matches[1] } else { '' }
+    Case 'impact retest child TEMP below the scratch root holds no row id and no T<digit> time stamp' ($evTempRel -and $evTempRel -cnotmatch 'T[0-9]' -and $evTempRel -notmatch 'L1\.T00') "rel '$evTempRel' temp '$evTemp'"
+    Remove-Item -LiteralPath (Join-Path $irRepo 'Fake.sln') -Force    # Get-Task on a board of thousands of rows: a dependency walk calls it once per edge, so a board scan per call made
     # Get-StreamStatus take 4-7 min on 2,900 rows. The lookup must stay right after a row is replaced in place, a row is
     # added, and for a missing or duplicate id.
     $gtFile = Join-Path $Scratch 'get-task-speed.ps1'

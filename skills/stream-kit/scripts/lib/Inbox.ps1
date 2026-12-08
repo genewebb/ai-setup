@@ -186,10 +186,19 @@ function Test-InboxOpen($Item, [string] $Skill, $P = $null) {
 # a state move on the row it names, so the row is parked from the moment it is filed. G13.T056 was released planned for
 # the integrator to undo planned>built, and the next author unit reclaimed it 6 s later, before the integrator took
 # the item (kit item IN-20261018181037-f5b0). It parks the row only inside the integrate inbox's limit, like a hold.
+# A HELD item whose condition is unmet parks its row too, with no age limit: its own until/after ends it. A builder that
+# releases its row while a detached run it started still runs holds an item on the row until the run's expected end, so
+# no other unit re-claims the row and lays a new tree beside the live run (kit item IN-20261206204608-06f5).
 function Get-InboxHeldRows($P) {
     $busy = @{}
     foreach ($skill in $script:InboxSkills) {
         foreach ($it in @(Read-InboxItems (Get-InboxPath $P $skill))) {
+            if ($it.status -eq 'held') {
+                if (Test-InboxHoldMet $it $P) { continue }
+                $hid = [string] $it.task
+                if ($hid -and $hid -ne '-' -and -not $busy.Contains($hid)) { $busy[$hid] = "$($it.id) held by $($it.statusBy) in $skill until its hold ends" }
+                continue
+            }
             if ($it.status -ne 'taken' -and -not ($it.status -eq 'open' -and $skill -eq 'stream-integrate')) { continue }
             if ((Get-InboxAgeMinutes $it) -ge $script:InboxLimitMinutes[$skill] -and -not ($it.status -eq 'taken' -and (Test-InboxHolderOnBoard $P $it.statusBy $script:InboxLimitMinutes[$skill]))) { continue }
             $id = [string] $it.task

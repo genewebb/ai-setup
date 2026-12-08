@@ -141,6 +141,9 @@ $script:Transitions = @{
     'planned>built'        = @('integrate')   # undo a false SUSPECT: retry the kept, verified patch
     'done>ticketed'        = @('integrate')   # an integration task reopened by a fix task added after it passed
     'integrated>done'      = @('integrate')
+    # A census-held row (drain.deferCensus) whose patch the census flush reverses goes back to a builder; Update-Task
+    # allows it only while uncommitted.json holds that row's census hold.
+    'integrated>ticketed'  = @('integrate')
     'blocked>planned'      = @('plan')
     'blocked>ticketed'     = @('plan')
     'blocked>integrated'   = @('integrate')   # a verified patch already on main; Update-Task requires a clean reverse-apply

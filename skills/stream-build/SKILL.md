@@ -1,6 +1,6 @@
 ---
 name: stream-build
-description: v0.22. Stream kit skill 3 of 5. Each cycle first takes the oldest actionable item from its inbox (.streams\inbox\stream-build.md). It runs unattended and never prompts; every decision a ticket leaves open is auto-accepted (the builder takes its own recommendation, logs it and keeps building) because the owner adjusts at manual testing. It claims ticketed tasks from .streams\tasks.json and builds each one in its own detached git worktree, with no branches and no commits. It proves RED first in that worktree, chooses and writes one test per acceptance clause plus the existing tests its change can break, records them as a runnable check, and hands off a write-set-limited patch with that record; a blind verifier subagent tries to refute it before the task is marked built. Use for /stream-build (run under /loop), /stream-build once, /stream-build status.
+description: v0.23. Stream kit skill 3 of 5. Each cycle first takes the oldest actionable item from its inbox (.streams\inbox\stream-build.md). It runs unattended and never prompts; every decision a ticket leaves open is auto-accepted (the builder takes its own recommendation, logs it and keeps building) because the owner adjusts at manual testing. It claims ticketed tasks from .streams\tasks.json and builds each one in its own detached git worktree, with no branches and no commits. It proves RED first in that worktree, chooses and writes one test per acceptance clause plus the existing tests its change can break, records them as a runnable check, and hands off a write-set-limited patch with that record; a blind verifier subagent tries to refute it before the task is marked built. Use for /stream-build (run under /loop), /stream-build once, /stream-build status.
 ---
 
 # stream-build
@@ -478,3 +478,9 @@ Every patch on speedmerchants follows these rules from the repo's `AGENTS.md` (A
   file with no `diff --git` section) as `patch`; the integrator runs the check/grader on main in place, integrates
   with no commit on green and sends it back to ticketed on red (kit item IN-20261026203916-9d38).
   The failure moves use `-To ticketed`, `-To planned` or `-To blocked`, each with `-Note`. Exit 3 = CLAIM-LOST.
+  **A row released while a detached run it started still runs** (a grader, build or suite outliving the unit) must not
+  be claimed by the next builder at once. Before the release move, file a `stream-build` item naming the row
+  (`Send-InboxItem.ps1 -To stream-build -Task <t> -Ask "poll <log path>, PID <pid>"`), take it, and hold it
+  `Set-InboxItem.ps1 -Status held -Until <expected end plus a margin, UTC>`. A held item parks its row from the claim
+  sort until its `until` passes (lib `Get-InboxHeldRows`); then it reads open, and the next build unit takes it, reads
+  the log and claims the row with `Claim-Task.ps1 -Task <t>` (which overrides the skip).

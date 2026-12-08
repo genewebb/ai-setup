@@ -42,7 +42,16 @@ param(
     # Owner answer 2026-12-04 12:53 EST (G31.T088, option A): a requirement file whose only validate ERROR is "every review
     # of the current revision has a failing gate" ends passed-with-findings; its row gets an ACCEPTED line, kept apart from
     # VALID, that names those files. Any other ERROR line still fails the row. Needs -ValidateDocs.
-    [switch] $AcceptGateFindings
+    [switch] $AcceptGateFindings,
+    # Runs the row checks in N lanes at once (kit item IN-20261206082715-de8b): lane 1 is -Tree, each other lane a detached
+    # worktree of -Tree's HEAD plus its tracked dirty diff under {WorktreesRoot}\<repo>-scratch, built cold once and
+    # removed at the end. A check naming docker, bash, Tests.Browser, Tests.E2E, playwright or Perf, and every documents-only row, stays in
+    # lane 1, one after another: a lane tree lacks the ignored e2e stack env (tests\Tests.E2E\.auth\e2e-stack). The log lines are written in row id order, the same lines one lane writes. -Retry and
+    # -Resume always run in one lane. Default 1.
+    [ValidateRange(1, 8)] [int] $Lanes = 1,
+    # Lane child only: the row ids this lane runs, and the file its result lines go to (no header, summary or decision).
+    [string[]] $Only = @(),
+    [string] $LaneOut = ''
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\lib\Streams.ps1"
@@ -61,21 +70,113 @@ $dirtyCount = @(git -C $Tree status --porcelain --untracked-files=no).Count
 $logPath = Join-Path $Repo ".streams\logs\$Group.impact.txt"
 $utc = { (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
 function Write-ImpactLine([string] $Text) { Add-Content -LiteralPath $logPath -Value $Text; [Console]::WriteLine($Text) }
+# Failure evidence (kit item IN-20261206130639-6689): a check keeps one line per failed test and deletes its trx, so a
+# failure that does not reproduce cannot be diagnosed. Each attempt gets .streams\logs\<G>.impact\<row>\<utc stamp>\
+# holding the check's whole output and a hard link (a copy across volumes) to every trx written under the child's
+# TMP/TEMP, taken the moment the file appears, so the check's own cleanup cannot remove it. A PASS removes its attempt;
+# earlier attempts stay. A check that sets its own TEMP is not covered. The child TMP/TEMP sits under the stream scratch
+# root ({ScratchRoot}\streams\<repo>\impact\...), outside every repo and git work tree: tests assert that their temp
+# folder has no .git or .sln above it (kit item IN-20261206163408-a8f9).
+function Initialize-TrxKeeper {
+    if ('StreamTrxKeeper' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+public sealed class StreamTrxKeeper : IDisposable {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateHardLink(string newName, string existing, IntPtr sa);
+    readonly FileSystemWatcher w; readonly string root; readonly string keep;
+    readonly HashSet<string> done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    volatile bool stopped;
+    public StreamTrxKeeper(string root, string keep) {
+        this.root = root.TrimEnd('\\'); this.keep = keep;
+        w = new FileSystemWatcher(this.root) { IncludeSubdirectories = true, InternalBufferSize = 65536,
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size };
+        w.Created += (s, e) => Seen(e.FullPath); w.Changed += (s, e) => Seen(e.FullPath); w.Renamed += (s, e) => Seen(e.FullPath);
+        w.EnableRaisingEvents = true;
+    }
+    bool TryKeep(string p) {
+        lock (done) {
+            if (done.Contains(p)) return true;
+            if (!File.Exists(p)) return false;
+            Directory.CreateDirectory(keep);
+            string dest = Path.Combine(keep, p.Substring(root.Length).TrimStart('\\').Replace('\\', '_'));
+            if (File.Exists(dest) || CreateHardLink(dest, p, IntPtr.Zero)) { done.Add(p); return true; }
+            try { File.Copy(p, dest, false); done.Add(p); return true; } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            return false;
+        }
+    }
+    void Seen(string p) {
+        if (!p.EndsWith(".trx", StringComparison.OrdinalIgnoreCase) || TryKeep(p)) return;
+        // A writer that shares nothing refuses the link until it closes the file: retry until then or until it is gone.
+        Task.Run(async () => { for (int i = 0; i < 12000 && !stopped && File.Exists(p); i++) { if (TryKeep(p)) return; await Task.Delay(50); } });
+    }
+    public void Sweep() {
+        if (!Directory.Exists(root)) return;
+        foreach (var f in Directory.EnumerateFiles(root, "*.trx", SearchOption.AllDirectories)) {
+            if (!TryKeep(f)) { try { Directory.CreateDirectory(keep); File.Copy(f, Path.Combine(keep, f.Substring(root.Length).TrimStart('\\').Replace('\\', '_')), true); } catch (IOException) { } }
+        }
+    }
+    public void Dispose() { stopped = true; w.EnableRaisingEvents = false; w.Dispose(); }
+}
+'@
+}
+function Get-AttemptDir([string] $Name) {
+    Join-Path $Repo (".streams\logs\$Group.impact\$Name\" + (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssfffZ'))
+}
 function Invoke-RowCheck([string] $Id) {
     $checkPath = Join-Path $Repo ".streams\checks\$Id.ps1"
     $t0 = Get-Date
+    $attempt = Get-AttemptDir $Id
+    $childTemp = $null
+    # The child TEMP path names neither the row id nor a time stamp: a test may assert that a path built under TEMP holds
+    # no tag such as "T1" or "T2", and a row id ("G39.T187") or a "yyyyMMddTHHmmss" stamp puts one there (kit item
+    # IN-20261206212949-b58a). The leaf is letters a and n with digits only, unique per process and attempt.
+    try {
+        if (-not $script:impactScratch) { $script:impactScratch = Get-StreamScratchRoot $Repo }
+        do { $childTemp = Join-Path $script:impactScratch ("impact\$Group\a$([Environment]::ProcessId)n$(Get-Random -Minimum 100000 -Maximum 999999)\tmp") } while (Test-Path -LiteralPath (Split-Path $childTemp))
+    }
+    catch { [Console]::Error.WriteLine("EVIDENCE $Id no scratch root: $($_.Exception.Message)") }
+    $keeper = $null
+    if ($childTemp) { try {
+        Initialize-TrxKeeper
+        $null = New-Item -ItemType Directory -Path $childTemp -Force
+        $keeper = [StreamTrxKeeper]::new($childTemp, (Join-Path $attempt 'trx'))
+    } catch { [Console]::Error.WriteLine("EVIDENCE $Id no trx capture: $($_.Exception.Message)") } }
     # A check reads STREAM_TASK to scope itself to its row; a value another grade left in this process names the wrong row,
     # and a since time from that row does not apply to this one.
     $prevStreamTask = $env:STREAM_TASK; $prevStreamSince = $env:STREAM_SINCE_UTC
+    $prevTmp = $env:TMP; $prevTemp = $env:TEMP
     $env:STREAM_TASK = $Id; $env:STREAM_SINCE_UTC = $null
+    if ($keeper) { $env:TMP = $childTemp; $env:TEMP = $childTemp }
     try {
         $out = & pwsh -NoProfile -File $checkPath -Root $Tree 2>&1 | Out-String
         $code = $LASTEXITCODE
-    } finally { $env:STREAM_TASK = $prevStreamTask; $env:STREAM_SINCE_UTC = $prevStreamSince }
+    } finally {
+        $env:STREAM_TASK = $prevStreamTask; $env:STREAM_SINCE_UTC = $prevStreamSince; $env:TMP = $prevTmp; $env:TEMP = $prevTemp
+        if ($keeper) { try { $keeper.Sweep() } catch { }; $keeper.Dispose() }
+        if ($childTemp) { Remove-Item -LiteralPath (Split-Path $childTemp) -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    # Evidence is best effort: a cleanup or write failure never changes the row's verdict.
+    try {
+        if ($code -eq 0) {
+            Remove-Item -LiteralPath $attempt -Recurse -Force -ErrorAction SilentlyContinue
+            $rowDir = Split-Path $attempt
+            if (-not @(Get-ChildItem -LiteralPath $rowDir -Force -ErrorAction SilentlyContinue).Count) { Remove-Item -LiteralPath $rowDir -Force -ErrorAction SilentlyContinue }
+        }
+        else {
+            $null = New-Item -ItemType Directory -Path $attempt -Force
+            [IO.File]::WriteAllText((Join-Path $attempt 'output.txt'), [string]$out)
+        }
+    } catch { }
     $bad = @($out -split "`n" | Where-Object { $_ -match '^(FAIL|BUILD)' } | ForEach-Object { $_.Trim() })
     ('{0} {1} exit {2} {3:N0}s {4}' -f $(if ($code -eq 0) { 'PASS' } else { 'FAIL' }), $Id, $code, ((Get-Date) - $t0).TotalSeconds, ($bad -join ' | ')).TrimEnd()
 }
 $script:docRows = @{}
+$script:impactScratch = $null
 $script:validateErrors = $null
 if ($AcceptGateFindings -and -not $ValidateDocs) { 'REFUSED -AcceptGateFindings needs -ValidateDocs'; exit 2 }
 if ($ValidateDocs) {
@@ -124,9 +225,22 @@ function Invoke-ClassCheck([string] $Spec) {
     $trx = Join-Path $resDir 'impact.trx'
     $passed = 0; $failed = 0
     if (Test-Path -LiteralPath $trx) { [xml]$x = Get-Content -Raw -LiteralPath $trx; $passed = [int]$x.TestRun.ResultSummary.Counters.passed; $failed = [int]$x.TestRun.ResultSummary.Counters.failed }
-    Remove-Item -LiteralPath $resDir -Recurse -Force -ErrorAction SilentlyContinue
     $ok = ($code -eq 0 -and $failed -eq 0 -and $passed -gt 0)
+    if (-not $ok -and (Test-Path -LiteralPath $trx)) {
+        try {
+            $attempt = Get-AttemptDir ('class-' + ($Spec -replace '[^\w.-]', '_'))
+            $null = New-Item -ItemType Directory -Path $attempt -Force
+            Move-Item -LiteralPath $trx -Destination (Join-Path $attempt 'impact.trx')
+        } catch { }
+    }
+    Remove-Item -LiteralPath $resDir -Recurse -Force -ErrorAction SilentlyContinue
     '{0} class {1}:{2} exit {3} {4:N0}s passed {5} failed {6}' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $leg, $cls, $code, ((Get-Date) - $t0).TotalSeconds, $passed, $failed
+}
+if ($LaneOut) {
+    $ids = @($Only | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $out = @(foreach ($id in $ids) { Invoke-RowOrValidate $id })
+    Set-Content -LiteralPath $LaneOut -Value $out
+    exit 0
 }
 if ($Resume) {
     if (-not (Test-Path -LiteralPath $logPath)) { "REFUSED no $Group.impact.txt to resume"; exit 2 }
@@ -180,12 +294,75 @@ if ($Retry) {
     exit 0
 }
 Set-Content -LiteralPath $logPath -Value "IMPACT-RETEST $Group head $head dirty-files $dirtyCount started $(& $utc)"
+# <G>.impact.tree names the -Tree a whole run used, so Invoke-Watchdog.ps1 keeps it for -Resume and -Retry until the
+# group closes (kit item IN-20261207164005-a5a1); a run on the main tree removes a record an earlier run left.
+$treeRecord = Join-Path $Repo ".streams\logs\$Group.impact.tree"
+if ($Tree -ne $Repo) { Set-Content -LiteralPath $treeRecord -Value $Tree }
+elseif (Test-Path -LiteralPath $treeRecord) { Remove-Item -LiteralPath $treeRecord -Force }
 [Console]::WriteLine("IMPACT-RETEST $Group head $head rows $($landed.Count) classes $($Classes.Count)")
 $passCount = 0; $failCount = 0; $rowCount = 0
+$laneLines = @{}
+$runnable = @($landed | Where-Object { $script:docRows.ContainsKey([string]$_.id) -or (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($_.id).ps1")) })
+if ($Lanes -gt 1 -and $runnable.Count -gt 1) {
+    $serialRx = 'docker|\bbash\b|Tests\.Browser|Tests\.E2E|playwright|Perf'
+    $serial = [Collections.Generic.List[string]]::new(); $free = [Collections.Generic.List[string]]::new()
+    foreach ($row in $runnable) {
+        $id = [string]$row.id
+        if ($script:docRows.ContainsKey($id) -or (Get-Content -Raw -LiteralPath (Join-Path $Repo ".streams\checks\$id.ps1")) -match $serialRx) { $serial.Add($id) } else { $free.Add($id) }
+    }
+    $laneCount = [Math]::Min($Lanes, $free.Count + 1)
+    $buckets = @(1..$laneCount | ForEach-Object { , [Collections.Generic.List[string]]::new() })
+    foreach ($id in $serial) { $buckets[0].Add($id) }
+    # Round-robin the free rows, starting past lane 1 when it already holds the serial rows.
+    $k = $(if ($serial.Count) { 1 } else { 0 })
+    foreach ($id in $free) { $buckets[$k % $laneCount].Add($id); $k++ }
+    $wtBase = "$(Get-StreamWorktreeRoot $Repo)-scratch"
+    $diffFile = Join-Path ([IO.Path]::GetTempPath()) "impact-$Group-$PID.diff"
+    # --output keeps the diff's bytes: a pipeline through PowerShell rewrites line ends and breaks the apply.
+    $null = git -C $Tree diff HEAD --binary --output=$diffFile
+    $lanesRun = @(); $laneTrees = [Collections.Generic.List[string]]::new()
+    try {
+        for ($n = 0; $n -lt $laneCount; $n++) {
+            if (-not $buckets[$n].Count) { continue }
+            $laneTree = $Tree
+            if ($n -gt 0) {
+                $laneTree = Join-Path $wtBase "impact-$Group-lane$($n + 1)-$PID"
+                $null = git -C $Tree worktree add --detach $laneTree HEAD 2>&1
+                if (Test-Path -LiteralPath $laneTree) { $laneTrees.Add($laneTree) }
+                if ($LASTEXITCODE -ne 0) { throw "lane $($n + 1): git worktree add failed at $laneTree" }
+                if ((Get-Item -LiteralPath $diffFile).Length -gt 0) {
+                    $null = git -C $laneTree apply --whitespace=nowarn $diffFile 2>&1
+                    if ($LASTEXITCODE -ne 0) { throw "lane $($n + 1): the dirty diff of $Tree does not apply on its HEAD" }
+                }
+            }
+            $out = Join-Path ([IO.Path]::GetTempPath()) "impact-$Group-$PID-lane$($n + 1).txt"
+            $argsList = @('-NoProfile', '-File', $PSCommandPath, '-Repo', $Repo, '-Group', $Group, '-Session', $Session, '-Tree', $laneTree, '-Only', ($buckets[$n] -join ','), '-LaneOut', $out)
+            if ($ValidateDocs) { $argsList += '-ValidateDocs' }
+            if ($AcceptGateFindings) { $argsList += '-AcceptGateFindings' }
+            $proc = Start-Process pwsh -ArgumentList $argsList -PassThru -NoNewWindow
+            [Console]::WriteLine("IMPACT-LANE $($n + 1) pid $($proc.Id) rows $($buckets[$n].Count) tree $laneTree")
+            $lanesRun += [pscustomobject]@{ n = $n + 1; proc = $proc; out = $out; tree = $laneTree; ids = @($buckets[$n]) }
+        }
+        foreach ($l in $lanesRun) {
+            $l.proc.WaitForExit()
+            $got = @(if (Test-Path -LiteralPath $l.out) { Get-Content -LiteralPath $l.out })
+            for ($i = 0; $i -lt $l.ids.Count; $i++) {
+                $laneLines[$l.ids[$i]] = $(if ($i -lt $got.Count -and $got[$i]) { $got[$i] } else { "FAIL $($l.ids[$i]) exit 1 0s lane $($l.n) wrote no line (exit $($l.proc.ExitCode))" })
+            }
+        }
+    } finally {
+        foreach ($l in $lanesRun) {
+            if (-not $l.proc.HasExited) { Stop-Process -Id $l.proc.Id -Force -ErrorAction SilentlyContinue }
+            Remove-Item -LiteralPath $l.out -Force -ErrorAction SilentlyContinue
+        }
+        foreach ($t in $laneTrees) { $null = git -C $Tree worktree remove --force $t 2>&1 }
+        Remove-Item -LiteralPath $diffFile -Force -ErrorAction SilentlyContinue
+    }
+}
 foreach ($row in $landed) {
     if (-not $script:docRows.ContainsKey([string]$row.id) -and -not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
     $rowCount++
-    $line = Invoke-RowOrValidate ([string]$row.id)
+    $line = $(if ($laneLines.ContainsKey([string]$row.id)) { $laneLines[[string]$row.id] } else { Invoke-RowOrValidate ([string]$row.id) })
     if ($line -like 'PASS *' -or $line -like 'VALID *' -or $line -like 'ACCEPTED *') { $passCount++ } else { $failCount++ }
     Write-ImpactLine $line
 }
