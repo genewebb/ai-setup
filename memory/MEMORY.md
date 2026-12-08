@@ -42,7 +42,7 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - [Seq events also in SQL: logging.tSystemLog (Profisee DB + PROD speedmerchants)](reference_systemlog_table.md)
 
 ## Active work (newest first; full status in each file)
-- **[Pack-run wizard (G49, frozen): review a9726dd7, reqs 68537787 DRAFT, build plan fadd9a83; NO build until Gene approves (12/07)](project_speedy_pack_run_wizard_2026-12-07.md)**
+- **[Pack-run wizard G49 + scheduler/upkeep G50 (both frozen): lab pack = all 28 donor workloads inline; step actions G49.T023/T024; $HOME/speedy active file; review prompt given 12/08; check open row patches before editing a req YAML on main; NO build until Gene approves (12/08)](project_speedy_pack_run_wizard_2026-12-07.md)**
 - **[Lab rule 12/07: harnesses on newest TestAuto + CrewChief, newest OS + SQL images; save lab state after EVERY run (E:\LabSeeds)](feedback_lab_latest_and_save_after_run_2026-12-07.md)**
 - **[Lab multi-release: 1K GREEN on 25R4-26R4T all 3 sets (12/07 21:50); 1M/10M later; plan docs/lab/2026-12-06-multi-release-plan.md](project_lab_multi_release_25r4_plan_2026-12-06.md)**
 - **[Lab VMs = 16 vCPU (8 EPYC cores + SMT, pinned), SQL 160 GB / app 128 GB; IaaS SMVM2/SMVMDB2 = 32 logical (16 cores) Xeon 8370C, 256 GB (12/06)](reference_lab_vs_iaas_hardware_2026-12-06.md)**
