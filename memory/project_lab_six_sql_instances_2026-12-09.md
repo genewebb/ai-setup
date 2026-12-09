@@ -44,3 +44,29 @@ Gene decided on 2026-12-09 (11:33 EST) that the lab has six Linux SQL instances:
 
 **Decision 2026-12-09 15:10 EST (Gene):** ConnectExport moves to its own SQL VM (VM 9416, 172.16.10.216, 8 vCPU / 32 GB, node 1, pins 24-25,46-47,120-121,142-143, Disk8). After that ModelSourceConnect's VM holds only ModelSourceConnect, read-only. That makes 7 lab SQL instances. The move happens after the running connect 1K test. Connect pack gains ConnectExportServerName(+FQDN) and ExportMasterConnectionString.
 - Gene 2026-12-09 15:15: checked the lab SQL containers in SSMS; the layout is correct apart from the ConnectExport move.
+
+**Status 2026-12-09 15:35 EST:**
+- crud-test 1K GREEN on the new layout (14:47-15:27, source 9425 PDATA1K).
+- Backup `/mnt/disk9/DBBackups/CRUD/ModelSourceCRUD-20261209.bak`, SHA-256 `efa75115863375379739a705334298554eb6e6f0b729133b5adcfa68e6e7dcc6`, equal on both copies (VM copy in /sqldata/data on 9425).
+- connect-test-sql-server-export 1K FAILED 15:02: the restored Connect baseline holds the service configuration 'SQL Server Model Source' on the old server 172.16.10.211 (ModelSourceConnect offline there). connect-base-create skips when a baseline exists. Fix = move the old baseline aside and rerun connect-base-create after the ConnectExport VM move. The agent is adding a preflight check for stale service-configuration servers.
+- Old copies dropped (ONLINE, then DROP, so SQL deleted the files) on every release SQL container: 9421 and 9431 on 25r4/26r1/26r2/26r3/26r4t; 9411 on 25r4/26r1/26r3/26r4t. Only 9411 26r2 ModelSourceConnect + ConnectExport (offline) remain, kept until connect is green.
+- Lab gotcha: `profisee-sql-sql-1` (mounts all of /sqldata and /sqllog) IS the 26R3 release SQL container, not a leftover. Release containers are `profisee-sql-<rel>-sql-1` with /sqldata/releases/<rel>. Only one SQL container runs per VM, because they share the port.
+- Script `/tmp/relclean2.sh <vm> <rel> [container]` on the host: stops 26r2, starts the release SQL, drops ModelSource*/ConnectExport, then restores 26r2.
+
+**Update 2026-12-09 16:10 EST (replaces the 15:10 pins):**
+- 9416 runs on node 0: pins 16-19,112-115, 8 vCPU / 32 GB. Gene approved this after I found that my 24-25/120-121 pick used `lab/host:HousekeepingCpus` (0-1, 24-25, 48-49, 72-73 + SMT siblings: never pin those).
+- New template 9331 (`tai-cpm01-lab2-psqlsrc-small`, Disk9) = full clone of 9330 with blank 128/64 GB SQL disks. A full clone keeps the source disk sizes, and Disk8 is thick LVM, so a 9330 clone (704 GB) would not fit. connect.ExpSourceVmId = 9331.
+- ModelSourceMatching set READ_ONLY (no matching step writes to the source).
+- Connect harness 9413 keys: ConnectExportServerName 172.16.10.216, FQDN `172.16.10.216,1433`, ExportMasterConnectionString = source string with the IP changed. The pre-change files are kept as `*.before-export-20261209-155940`.
+- Old baseline renamed on 9411: `/sqldata/releases/26r2/data/profisee_ConnectBaseline_PDATA_26R2.bak.before-server-split-20261209`.
+- Service configuration JSON path verified: `connex.tServiceConfiguration.[Configuration]` `$.Settings.ServerName.Value` (e.g. `172.16.10.211,1433`).
+
+**DONE 2026-12-09 16:40 EST: all lab SQL setup is complete.** Connect, CRUD and Matching 1K are GREEN on the 7-instance layout.
+- Each side VM holds only its own database: 9415 ModelSourceConnect (READ_ONLY), 9425 ModelSourceCRUD (READ_ONLY), 9435 ModelSourceMatching (READ_ONLY), 9416 ConnectExport.
+- Disk9 backups (SHA-256 equal on both copies):
+  - Connect: `1b5bd2af8a932b65e605e8c25aad42270c7981079f7ecd70a89b10ea7490d97b`
+  - CRUD: `efa75115...`
+  - Matching: `01003236...`
+- Docs updated: plan doc topology plus evening record; help pages 81_PackLab (Lab topology section, the lab-source/lab-export build rows, the source-VM disk rule) and 62 (lab note); lab CLAUDE.md topology and pin rules.
+- Nothing is committed (Gene commits). bb334352 holds the earlier version of the service-configuration check; the working tree holds the safe version.
+- Optional left over: old seed and move .bak files on the Profisee VMs; the 129 GB 500M .bak on 9435; host forwards to the side VMs (not asked for).

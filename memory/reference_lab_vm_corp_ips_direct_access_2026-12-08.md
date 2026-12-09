@@ -26,3 +26,5 @@ Access:
 STABLE NAMES (Gene chose option A 12/08): forwards on the host, systemd units `lab-access-fwd-<port>.socket/.service` made by hand, not by the CrewChief pack. They go to fixed private addresses. RDP: 33912/33913 connect app/harness, 33922/33923 crud, 33932/33933 matching. ssh to the SQL VMs: 22911/22921/22931. SQL Server: 14411/14421/14431. All tested end to end (RDP X.224, TDS, ssh) 12/08 15:1x. Use `corpproxmox01.corp.profisee.com:<port>`.
 
 Royal TS prompt for the laptop: D:\Tmp\Access.md. Related: [[reference_lab_vs_iaas_hardware_2026-12-06]] [[project_lab_names_signin_cert_2026-12-02]]
+
+**Side SQL VMs (corp DHCP, checked 2026-12-09):** 9415 ModelSourceConnect 10.36.53.230; 9425 ModelSourceCRUD 10.36.52.10; 9435 ModelSourceMatching 10.36.52.128; 9416 ConnectExport 10.36.53.71. All use SQL on port 1433 with the lab sa login. These addresses are DHCP and can change; get the current one with `qm guest cmd <vm> network-get-interfaces`.
