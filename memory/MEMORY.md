@@ -40,8 +40,11 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - **[Laptop shell = CORP\agenewe, not genewe](reference_corp_dual_accounts.md)** · [runs Claude elevated by choice](feedback_runs_elevated_by_choice.md) · [Key repos](project_repos.md) · [workspace start](project_workspace_start_convention.md)
 - [vNext = SPEEDY, light speed humor](feedback_call_it_speedy_with_speed_humor.md) · [CDP = Common Data Platform, not Chrome DevTools](reference_cdp_is_common_data_platform.md)
 - [Seq events also in SQL: logging.tSystemLog (Profisee DB + PROD speedmerchants)](reference_systemlog_table.md)
+- **[Lab host access: allow rule ssh -i {LabHostSshKey} (12/09) beats auto-mode blocks; SQL via qm guest exec + container env](reference_lab_host_ssh_allow_rule_2026-12-09.md)**
+- [CorpProxMox01 mounts S: share (Azure smshareddrive/sharedfiles) at /mnt/sharedfiles via fstab (12/09)](reference_corpproxmox01_sharedfiles_mount_2026-12-09.md)
 
 ## Active work (newest first; full status in each file)
+- **[Lab = 6 SQL instances: Profisee and ModelSource NEVER in one instance (Gene 12/09); ModelSourceServerName key; plan docs/lab/2026-12-09-six-sql-instances-plan.md](project_lab_six_sql_instances_2026-12-09.md)**
 - **[Pack-run wizard G49 + scheduler/upkeep G50 (both frozen): lab pack = all 28 donor workloads inline; step actions G49.T023/T024; $HOME/speedy active file; review prompt given 12/08; check open row patches before editing a req YAML on main; NO build until Gene approves (12/08)](project_speedy_pack_run_wizard_2026-12-07.md)**
 - **[Lab rule 12/07: harnesses on newest TestAuto + CrewChief, newest OS + SQL images; save lab state after EVERY run (E:\LabSeeds)](feedback_lab_latest_and_save_after_run_2026-12-07.md)**
 - **[Lab multi-release: 1K GREEN on 25R4-26R4T all 3 sets (12/07 21:50); 1M/10M later; plan docs/lab/2026-12-06-multi-release-plan.md](project_lab_multi_release_25r4_plan_2026-12-06.md)**
