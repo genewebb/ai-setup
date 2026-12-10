@@ -20,7 +20,6 @@ allow:
 - PowerShell(ssh -i {LabHostSshKey}*)
 - PowerShell(*)
 - mcp__filesystem
-- mcp__memory
 - mcp__azure-devops
 - mcp__profiseeMcpLocal
 - mcp__speedMcpLocal
@@ -32,8 +31,6 @@ allow:
 - mcp__speedmerchants-prod-mssql-backup
 - mcp__sequential-thinking
 - mcp__context7
-- mcp__qdrant-work
-- mcp__qdrant-code
 - mcp__obsidian
 - Skill
 - WebFetch(domain:github.com)

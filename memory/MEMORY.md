@@ -3,6 +3,7 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 ## Sub-indexes (open the one that matches the task)
 - [Profisee / Connect / Matching / Monitor](index_profisee_platform.md) · [TestAuto](index_testauto.md) · [CrewChief](index_crewchief.md) · [Speedy/TestAuto UI rules](index_speedy_ui.md)
 - [Claude harness, ai-setup, profile, machine config](index_claude_harness.md) · [Infra, shell, misc](index_infra_misc.md) · [Stream kit + host](index_stream_host_kit.md) · [Isolation (closed 11/24), HomeAI, travel kit](index_isolation_homeai_travel.md)
+- **[Active work, newest first: open when the task touches current lab, pack, Speedy or stream work](index_active_work.md)**
 - [vNext/Speedy plan + design](index_vnext_plan_design.md) · [Speedy requirements + trackers](index_speedy_requirements.md)
 
 ## How Gene wants me to work
@@ -30,6 +31,8 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - **[No pipelines for non-product code (Speedy, speed-merchants): missing pipeline = accepted gap, never an action item](feedback_no_pipelines_for_non_product_code.md)**
 - [Testing: integration over unit](feedback_testing_philosophy_integration_over_unit.md) · [Libraries: FREE OSS only (MIT/Apache)](feedback_free_oss_only_no_revenue_gated_libs.md)
 - Code: [centralize constants](feedback_centralize_constants.md) · [207 not success](feedback_207_not_success.md) · [record codes from response](feedback_recordcode_from_response.md) · [reuse PathAndQueryBuilder](feedback_rest_reuse_path_query_utility.md) · [reuse config sections](feedback_reuse_existing_config_sections.md) · [atomic tests](feedback_tests_must_be_atomic.md) · [no outside fixtures](feedback_unit_tests_no_outside_artifacts.md) · [tech stack](project_tech_stack.md) · [DI factory lambda hides missing dep](reference_factory_lambda_hides_missing_di_dependency.md) · [read path that WRITES fails under load](reference_read_path_that_writes_fails_under_load.md)
+
+- **[Memory = file auto-memory ONLY (12/10): knowledge graph, Qdrant, vault 03 Shared\Memory retired; new active-work lines go in index_active_work.md](project_memory_stores_retired_2026-12-10.md)**
 
 ## Git and safety (always apply)
 - Git: [commits OK in speedmerchants, NEVER in speed-merchants](feedback_no_commits.md) · **[shared ADO repos: never commit/push main, branch + PR](feedback_no_direct_commits_to_main_pr_only.md)** · [worktrees allowed, must integrate](feedback_worktrees_allowed_must_integrate.md) · [dual accounts, no gh](project_git_config.md) · [GCM: pin user in URL](reference_gcm_two_github_accounts_pin_username.md) · [status vs diff](reference_git_status_vs_diff_no_head.md) · [no binary check-ins](feedback_no_binary_checkins.md)
