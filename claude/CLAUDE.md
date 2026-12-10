@@ -130,6 +130,8 @@ Before ending your turn, check your last paragraph. If it is a plan, an analysis
 
 Prefer finishing work in the main loop — I keep context and can steer.
 
+One exception: a broad search (sweeping many files or folders to find where something is, when only the conclusion is needed) goes to a read-only subagent (`Explore`), so the file dumps stay out of the main context. Reads of known files, edits and everything else stay in the main loop.
+
 When I ask for a long unattended run, use a **single `Agent` call**, not `Workflow`. One agent gives the same uninterrupted execution at roughly a third of the cost and without fanning out.
 
 Use `Workflow` only when I explicitly ask for parallel fan-out across genuinely independent items, and say what it will cost before starting.
