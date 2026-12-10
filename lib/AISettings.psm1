@@ -221,6 +221,21 @@ function New-AISettings {
         $s.Remove('cleanupPeriodDays')
     }
 
+    # --- props (owned): each key under the template's "props" is written as it stands on every install ---
+    if ($tpl.Contains('props')) {
+        foreach ($k in $tpl['props'].Keys) {
+            if ($k -eq '_comment') { continue }
+            $s[$k] = Copy-AIValue $tpl['props'][$k]
+            $ownedProps.Add($k)
+        }
+    }
+    if ($PreviousOwned -and $PreviousOwned.Contains('props')) {
+        foreach ($old in @($PreviousOwned['props'])) {
+            if ($old -eq 'cleanupPeriodDays' -or $old -in $ownedProps) { continue }
+            if ($s.Contains($old)) { $s.Remove($old); & $note 'info' "$old removed (no longer in the template's props)." }
+        }
+    }
+
     # --- seed (only when absent) ---
     if ($tpl.Contains('seed')) {
         $seed = $tpl['seed']
@@ -231,6 +246,16 @@ function New-AISettings {
                 'env' { foreach ($ek in $seed['env'].Keys) { if (-not $s['env'].Contains($ek)) { $s['env'][$ek] = $seed['env'][$ek]; & $note 'info' "seeded env $ek" } } }
                 default { if (-not $s.Contains($k)) { $s[$k] = Copy-AIValue $seed[$k]; & $note 'info' "seeded $k" } }
             }
+        }
+    }
+
+    # --- pluginsOff: these plugins are switched off on every install; every other enabledPlugins entry is left alone ---
+    foreach ($p in @($tpl['pluginsOff'])) {
+        if (-not $p) { continue }
+        if (-not $s.Contains('enabledPlugins') -or $s['enabledPlugins'] -isnot [System.Collections.IDictionary]) { $s['enabledPlugins'] = [ordered]@{} }
+        if (-not $s['enabledPlugins'].Contains($p) -or $s['enabledPlugins'][$p] -ne $false) {
+            $s['enabledPlugins'][$p] = $false
+            & $note 'info' "plugin $p switched off (pluginsOff)."
         }
     }
 

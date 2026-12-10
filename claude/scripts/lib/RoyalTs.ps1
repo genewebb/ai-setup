@@ -28,7 +28,7 @@ function Import-RoyalTsModule {
 
 function Backup-RoyalTsDocument {
     param([Parameter(Mandatory)] [string] $Path, [int] $KeepBackups = 5)
-    $full = (Resolve-Path -LiteralPath $Path).Path
+    $full = (Resolve-Path -LiteralPath $Path).ProviderPath
     Copy-Item -LiteralPath $full -Destination "$full.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
     Get-ChildItem -LiteralPath (Split-Path $full) -Filter ((Split-Path $full -Leaf) + '.bak-*') |
         Sort-Object Name -Descending | Select-Object -Skip $KeepBackups | Remove-Item -Force
@@ -42,7 +42,7 @@ function Invoke-RoyalTsDocument {
     )
     Import-RoyalTsModule
     if (-not (Test-Path -LiteralPath $Path)) { throw "Royal TS document not found: $Path" }
-    $full = (Resolve-Path -LiteralPath $Path).Path
+    $full = (Resolve-Path -LiteralPath $Path).ProviderPath
     $doc = Open-RoyalDocument -Store (New-RoyalStore -UserName $env:USERNAME) -FileName $full
     try {
         $result = & $Action $doc

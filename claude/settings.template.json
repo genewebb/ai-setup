@@ -1,9 +1,10 @@
 {
-  "_comment": "Owned by setup\\Install-AIMachine.ps1 (spec 4.3, R12): hooks, statusLine, and the env keys listed in envOwned. {ClaudeHome} and other {Key} tokens are replaced with this machine's profile values, with forward slashes. Every other settings.json property is preserved as it is.",
+  "_comment": "Owned by setup\\Install-AIMachine.ps1 (spec 4.3, R12): hooks, statusLine, the env keys listed here, every key under props, and the off state of each plugin in pluginsOff. {ClaudeHome} and other {Key} tokens are replaced with this machine's profile values, with forward slashes. Every other settings.json property is preserved as it is.",
   "env": {
     "CLAUDE_CODE_TMPDIR": "{ScratchRoot}",
     "TEMP": "{ScratchRoot}\\temp",
-    "TMP": "{ScratchRoot}\\temp"
+    "TMP": "{ScratchRoot}\\temp",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"
   },
   "hooks": {
     "Stop": [
@@ -13,7 +14,6 @@
     ],
     "SessionStart": [
       { "matcher": "", "hooks": [ { "type": "command", "command": "pwsh -NoProfile -WindowStyle Hidden -File {ClaudeHome}/scripts/hook-dispatch.ps1 -Id session-context-nudge", "timeout": 10 } ] },
-      { "matcher": "", "hooks": [ { "type": "command", "command": "pwsh -NoProfile -WindowStyle Hidden -File {ClaudeHome}/scripts/hook-dispatch.ps1 -Id remember-hook-timeout", "timeout": 10 } ] },
       { "matcher": "", "hooks": [ { "type": "command", "command": "pwsh -NoProfile -WindowStyle Hidden -File {ClaudeHome}/scripts/hook-dispatch.ps1 -Id machine-paths", "timeout": 15 } ] }
     ],
     "Notification": [
@@ -37,9 +37,7 @@
     "WorktreeRemove": [
       { "hooks": [ { "type": "command", "command": "pwsh -NoProfile -WindowStyle Hidden -File {ClaudeHome}/scripts/worktree-remove.ps1", "timeout": 60 } ] }
     ],
-    "SessionEnd": [
-      { "matcher": "", "hooks": [ { "type": "command", "command": ": session-end-budget-extender # raises the outer SessionEnd abort budget to this timeout. Needed together with the timeout on the remember plugin SessionEnd hook that remember-hook-timeout.ps1 keeps in place", "shell": "bash", "timeout": 15 } ] }
-    ],
+    "SessionEnd": [],
     "UserPromptSubmit": []
   },
   "statusLine": {
@@ -47,20 +45,73 @@
     "command": "pwsh -NoProfile -File {ClaudeHome}/statusline.ps1",
     "padding": 0
   },
+  "pluginsOff": [
+    "claude-code-setup@claude-plugins-official",
+    "frontend-design@claude-plugins-official",
+    "code-simplifier@claude-plugins-official",
+    "claude-md-management@claude-plugins-official",
+    "skill-creator@claude-plugins-official",
+    "context7@claude-plugins-official",
+    "feature-dev@claude-plugins-official",
+    "watch@claude-video",
+    "remember@claude-plugins-official"
+  ],
+  "props": {
+    "_comment": "Owned: each key here is written as it stands on every install and removed when it leaves this block. deniedMcpServers = claude.ai connectors never signed in on either machine (2026-12-10).",
+    "deniedMcpServers": [
+      { "serverName": "claude.ai AWS" },
+      { "serverName": "claude.ai Account IQ Prod" },
+      { "serverName": "claude.ai Asana" },
+      { "serverName": "claude.ai Atlassian" },
+      { "serverName": "claude.ai Box" },
+      { "serverName": "claude.ai Canva" },
+      { "serverName": "claude.ai Clay" },
+      { "serverName": "claude.ai CoInnovation" },
+      { "serverName": "claude.ai Expensify" },
+      { "serverName": "claude.ai FSI" },
+      { "serverName": "claude.ai FabCon" },
+      { "serverName": "claude.ai Figma" },
+      { "serverName": "claude.ai Google Docs" },
+      { "serverName": "claude.ai Google Sheets" },
+      { "serverName": "claude.ai Google Slides" },
+      { "serverName": "claude.ai HubSpot" },
+      { "serverName": "claude.ai ICL" },
+      { "serverName": "claude.ai Intercom" },
+      { "serverName": "claude.ai Linear" },
+      { "serverName": "claude.ai Microsoft 365" },
+      { "serverName": "claude.ai Miro" },
+      { "serverName": "claude.ai Mobbin" },
+      { "serverName": "claude.ai Notion" },
+      { "serverName": "claude.ai Outreach" },
+      { "serverName": "claude.ai Pendo" },
+      { "serverName": "claude.ai Pendo 2" },
+      { "serverName": "claude.ai Planhat CS View Only" },
+      { "serverName": "claude.ai Prerelease" },
+      { "serverName": "claude.ai ProfiseeMcp" },
+      { "serverName": "claude.ai Profisee AI" },
+      { "serverName": "claude.ai Profisee CSM" },
+      { "serverName": "claude.ai Profisee Healthcare" },
+      { "serverName": "claude.ai Profisee Manufacturing" },
+      { "serverName": "claude.ai Profisee Peter Millar" },
+      { "serverName": "claude.ai Profisee Purina" },
+      { "serverName": "claude.ai Revenue" },
+      { "serverName": "claude.ai SF" },
+      { "serverName": "claude.ai SF Prod" },
+      { "serverName": "claude.ai SamPreRelease" },
+      { "serverName": "claude.ai Seismic" },
+      { "serverName": "claude.ai Senzing" },
+      { "serverName": "claude.ai Slack" },
+      { "serverName": "claude.ai Snowflake" },
+      { "serverName": "claude.ai ZoomInfo" }
+    ]
+  },
   "seed": {
     "_comment": "Written only when the property is ABSENT (a fresh machine, R13). Never overwritten; not owned.",
     "enabledPlugins": {
-      "claude-code-setup@claude-plugins-official": true,
       "code-review@claude-plugins-official": true,
-      "context7@claude-plugins-official": true,
-      "skill-creator@claude-plugins-official": true,
       "superpowers@claude-plugins-official": true,
-      "frontend-design@claude-plugins-official": true,
-      "code-simplifier@claude-plugins-official": true,
       "github@claude-plugins-official": true,
-      "claude-md-management@claude-plugins-official": true,
       "handoff@apurvbazari-plugins": true,
-      "remember@claude-plugins-official": true,
       "caveman@caveman": true
     },
     "extraKnownMarketplaces": {
