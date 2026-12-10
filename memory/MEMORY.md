@@ -15,6 +15,7 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - [Kit proposals: stage doc in D:\Laptop, planner reads it and files kit inbox in order; keep the prompt short](feedback_kit_proposals_via_planner.md)
 - **[SMVMTR1 can't read Q:; stage files in \\SMVMTR1\d$\Laptop and use D:\Laptop paths in prompts](reference_smvmtr1_staging_d_laptop.md)**
 - [git pull --ff-only before tasks; read SMVMTR1 .streams by UNC (safe.directory=*)](feedback_git_pull_before_tasks_smvmtr1_read_ok.md)
+- **[Gene's terminal = PowerShell: never give bash samples; `!` runs bash, so use `! pwsh -NoProfile -File x.ps1` (12/10)](feedback_gene_terminal_is_powershell_2026-12-10.md)**
 - [Gene doing steps by hand: ONE step per reply](feedback_one_step_at_a_time_when_troubleshooting.md) · [Asked "what is the command" = command only, run nothing](feedback_command_question_answer_only.md)
 - [Lucid = claude.ai connector (after /login): recipe, lab doc 12/06](reference_lucid_mcp_flowcharts.md)
 - **[Lab: installs + deleting images/items the multi-release goal needs are pre-approved (12/06); IaaS still off-limits](feedback_lab_installs_and_deletes_preapproved_2026-12-06.md)**
