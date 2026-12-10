@@ -22,7 +22,7 @@ renders it, together with the machine profile's `## Claude access` table, into `
 ```yaml
 allow:   # auto-approved
 - Bash(git status:*)
-- mcp__memory
+- mcp__filesystem
 ask:     # prompts
 - Bash(docker compose down:*)
 deny:    # always blocked
