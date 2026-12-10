@@ -42,6 +42,7 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - [Seq events also in SQL: logging.tSystemLog (Profisee DB + PROD speedmerchants)](reference_systemlog_table.md)
 
 ## Active work (newest first; full status in each file)
+- **[ADO 169077 CPTI all workloads on CorpProxMox01: 20 tasks; 1M every pack, 10M Matching only; 26R4P = official pre-release, not 26R4T (12/08)](project_cpti_run_all_workloads_169077_2026-12-08.md)**
 - **[NEXT after 26R2 matching: pack docs, C# port of pack generators = Speedy v1 wizard (generate+run, lab pairs only after backups), goal G49, requirements, build plan, NO build (12/07)](project_speedy_pack_run_wizard_2026-12-07.md)**
 - **[Lab multi-release 12/06: 3 test sets on 25R4/26R1/26R2, build 25R4 then upgrade forward, CLU last; plan docs/lab/2026-12-06-multi-release-plan.md](project_lab_multi_release_25r4_plan_2026-12-06.md)**
 - **[Lab VMs = 16 vCPU (8 EPYC cores + SMT, pinned), SQL 160 GB / app 128 GB; IaaS SMVM2/SMVMDB2 = 32 logical (16 cores) Xeon 8370C, 256 GB (12/06)](reference_lab_vs_iaas_hardware_2026-12-06.md)**
