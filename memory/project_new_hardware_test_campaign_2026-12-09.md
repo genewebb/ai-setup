@@ -40,3 +40,5 @@ Decisions (AskUserQuestion, 2026-12-09):
 
 **Why:** release-over-release performance on the new lab hardware.
 **How to apply:** follow the plan doc phases (0 prepare with 1K gates on changed images, 1 campaign, 2 loop driver). State lives in `C:\Deploy\NewHardwareTest\board.json`. Related: [[project-lab-multi-release-25r4-plan]], [[project-lab-six-sql-instances-2026-12-09]], [[feedback-lab-latest-and-save-after-run]].
+
+- 2026-12-10 11:45: break for SMVMTR1/Claude update. Restart state lives in C:\Deploy\NewHardwareTest\RESTART-PROMPT.md 'CURRENT STATE' block. Update-Board.ps1 starts at boot via scheduled task NewHardwareTest-UpdateBoard (S4U, +2 min; registered by C:\Deploy\NewHardwareTest\Register-UpdaterTask.ps1, 12/10 11:50). Tick records the cells that ended during the gap from the harness log EXIT lines.
