@@ -9,6 +9,7 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - [Voice = caveman + Truth format](feedback_voice_caveman_plus_truth_format.md) · **[EVERY decision = AskUserQuestion + recommendation](feedback_questions_via_askuserquestion.md)** · [prompts: FULL paths + Suggestion block](feedback_prompts_full_paths_with_suggestions.md)
 - Workstyle: [do it right, never patch](feedback_do_it_right_not_a_patch.md) · [plain English + before/after](feedback_explain_plain_english_with_example.md) · [verify, no guessing](feedback_verify_no_guessing.md) · [scope discipline](feedback_scope_discipline.md) · [implement autonomously](feedback_implement_autonomously.md) · [review whole subsystem](feedback_review_whole_subsystem_not_serially.md) · [full script every iteration](feedback_full_script_every_iteration.md) · [user rebuilds app](feedback_user_rebuilds_app.md)
 - [CORPLTR94 = laptop, never a lab/pack rollout box; CORPLTR94 in pack git = placeholder](feedback_corpltr94_not_a_rollout_box.md)
+- **[Lab data NEVER goes back to IaaS/Azure (incl. SMVMTR1 E:\LabSeeds); saves stay on lab host (Gene 12/10)](feedback_lab_nothing_back_to_azure_2026-12-10.md)**
 - **[NO changes to IaaS boxes (SMVMTR1-3 data, SMVM/SMVMDB 1-3) from 12/06; lab harnesses + pairs only](feedback_no_iaas_changes_lab_only_2026-12-06.md)**
 - [Kit proposals: stage doc in D:\Laptop, planner reads it and files kit inbox in order; keep the prompt short](feedback_kit_proposals_via_planner.md)
 - **[SMVMTR1 can't read Q:; stage files in \\SMVMTR1\d$\Laptop and use D:\Laptop paths in prompts](reference_smvmtr1_staging_d_laptop.md)**
@@ -44,6 +45,7 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - [CorpProxMox01 mounts S: share (Azure smshareddrive/sharedfiles) at /mnt/sharedfiles via fstab (12/09)](reference_corpproxmox01_sharedfiles_mount_2026-12-09.md)
 
 ## Active work (newest first; full status in each file)
+- **[New hardware test 12/09: Connect/CRUD/Matching 1M + Matching 10M x 25R4..26R3 GA + 26R4P; page NewHardwareTest.html; plan docs/lab/2026-12-09-new-hardware-test-plan.md; decisions D1-D11](project_new_hardware_test_campaign_2026-12-09.md)**
 - **[Lab = 7 SQL instances: Profisee, ModelSource and ConnectExport NEVER share one (Gene 12/09); ModelSource DBs READ_ONLY; topology in docs/lab/2026-12-09-six-sql-instances-plan.md + help 81_PackLab](project_lab_six_sql_instances_2026-12-09.md)**
 - **[Pack-run wizard G49 + scheduler/upkeep G50 (both frozen): lab pack = all 28 donor workloads inline; step actions G49.T023/T024; $HOME/speedy active file; review prompt given 12/08; check open row patches before editing a req YAML on main; NO build until Gene approves (12/08)](project_speedy_pack_run_wizard_2026-12-07.md)**
 - **[Lab rule 12/07: harnesses on newest TestAuto + CrewChief, newest OS + SQL images; save lab state after EVERY run (E:\LabSeeds)](feedback_lab_latest_and_save_after_run_2026-12-07.md)**
