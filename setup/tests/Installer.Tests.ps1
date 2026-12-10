@@ -91,6 +91,16 @@ try {
         Assert-Equal (Join-Path $root 'scratch') $s.env.CLAUDE_CODE_TMPDIR
         Assert-Equal (Join-Path $root 'scratch\temp') $s.env.TEMP
     }
+    Test-Case 'settings: template props are written and owned; pluginsOff switches those plugins off and leaves the rest' {
+        $s = Settings; $st = State
+        Assert-Equal '200000' $s.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW
+        Assert-Equal 'name-only' $s.skillOverrides['testauto-project']
+        Assert-True (@($s.deniedMcpServers).Count -gt 0) 'deniedMcpServers missing'
+        Assert-True (@($st.owned.props) -contains 'skillOverrides') 'skillOverrides is not an owned property'
+        Assert-True ($s.enabledPlugins['remember@claude-plugins-official'] -eq $false) 'a pluginsOff plugin is not off'
+        Assert-True ($s.enabledPlugins['superpowers@claude-plugins-official'] -eq $true) 'a seeded plugin outside pluginsOff changed'
+        Assert-True (-not $s.Contains('pluginsOff') -and -not $s.Contains('props')) 'template-only keys leaked into settings.json'
+    }
     Test-Case 'a {Key} command rule renders with \ and /; a Bash rule also in the Git Bash /d/ form' {
         $k = @{ PS = 'D:\PowershellScripts'; Unc = '\\srv\share' }
         $bash = @(ConvertTo-AIRules -Rule 'Bash(bash {PS}/cc/run.sh:*)' -Keys $k | ForEach-Object { $_ })
