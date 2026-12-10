@@ -14,6 +14,10 @@ allow:
 - Bash(*)
 # CrewChief CLI Runner queue on the SMVMTR boxes (Gene, 11/03): auto mode's classifier blocked it on a box with a live test.
 - Bash(bash {PowershellScriptsDir}/CrewChiefConnect/run-cc-host.sh:*)
+# CorpProxMox01 lab host through the harness key (Gene, 2026-12-09): auto mode's classifier blocked host and lab VM reads
+# (qm guest exec, SQL in the lab containers) that the lab work needs. Skipped on a machine whose profile leaves the key blank.
+- Bash(ssh -i {LabHostSshKey}:*)
+- PowerShell(ssh -i {LabHostSshKey}*)
 - PowerShell(*)
 - mcp__filesystem
 - mcp__memory

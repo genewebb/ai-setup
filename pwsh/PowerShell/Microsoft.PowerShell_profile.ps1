@@ -40,7 +40,7 @@ $global:GeneMachineAIKeys = @(
     'AIWorkRoot', 'ClaudeHome', 'WorktreesRoot', 'ScratchRoot', 'StatusPageDir', 'VaultWorkRoot',
     'VaultPersonalRoot', 'SecretsDir', 'ArchiveRoot', 'TestedClaudeVersion', 'TranscriptRetentionDays',
     'AllowTempInRepo', 'SkillsLinkRoot', 'DeployRoot', 'StreamHostDir', 'ShareRepo', 'Role', 'StreamRepo',
-    'RoyalTsHomeAILinux'
+    'RoyalTsHomeAILinux', 'LabHostSshKey'
 )
 
 function Read-GeneMachineConfig {

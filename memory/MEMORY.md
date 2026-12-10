@@ -40,11 +40,19 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - **[Laptop shell = CORP\agenewe, not genewe](reference_corp_dual_accounts.md)** · [runs Claude elevated by choice](feedback_runs_elevated_by_choice.md) · [Key repos](project_repos.md) · [workspace start](project_workspace_start_convention.md)
 - [vNext = SPEEDY, light speed humor](feedback_call_it_speedy_with_speed_humor.md) · [CDP = Common Data Platform, not Chrome DevTools](reference_cdp_is_common_data_platform.md)
 - [Seq events also in SQL: logging.tSystemLog (Profisee DB + PROD speedmerchants)](reference_systemlog_table.md)
+- **[Lab host access: allow rule ssh -i {LabHostSshKey} (12/09) beats auto-mode blocks; SQL via qm guest exec + container env](reference_lab_host_ssh_allow_rule_2026-12-09.md)**
+- [CorpProxMox01 mounts S: share (Azure smshareddrive/sharedfiles) at /mnt/sharedfiles via fstab (12/09)](reference_corpproxmox01_sharedfiles_mount_2026-12-09.md)
 
 ## Active work (newest first; full status in each file)
 - **[ADO 169077 CPTI all workloads on CorpProxMox01: 20 tasks; 1M every pack, 10M Matching only; 26R4P = official pre-release, not 26R4T (12/08)](project_cpti_run_all_workloads_169077_2026-12-08.md)**
 - **[NEXT after 26R2 matching: pack docs, C# port of pack generators = Speedy v1 wizard (generate+run, lab pairs only after backups), goal G49, requirements, build plan, NO build (12/07)](project_speedy_pack_run_wizard_2026-12-07.md)**
 - **[Lab multi-release 12/06: 3 test sets on 25R4/26R1/26R2, build 25R4 then upgrade forward, CLU last; plan docs/lab/2026-12-06-multi-release-plan.md](project_lab_multi_release_25r4_plan_2026-12-06.md)**
+- **[Lab = 7 SQL instances: Profisee, ModelSource and ConnectExport NEVER share one (Gene 12/09); ModelSource DBs READ_ONLY; topology in docs/lab/2026-12-09-six-sql-instances-plan.md + help 81_PackLab](project_lab_six_sql_instances_2026-12-09.md)**
+- **[Pack-run wizard G49 + scheduler/upkeep G50 (both frozen): lab pack = all 28 donor workloads inline; step actions G49.T023/T024; $HOME/speedy active file; review prompt given 12/08; check open row patches before editing a req YAML on main; NO build until Gene approves (12/08)](project_speedy_pack_run_wizard_2026-12-07.md)**
+- **[Lab rule 12/07: harnesses on newest TestAuto + CrewChief, newest OS + SQL images; save lab state after EVERY run (E:\LabSeeds)](feedback_lab_latest_and_save_after_run_2026-12-07.md)**
+- **[Lab multi-release: 1K GREEN on 25R4-26R4T all 3 sets (12/07 21:50); 1M/10M later; plan docs/lab/2026-12-06-multi-release-plan.md](project_lab_multi_release_25r4_plan_2026-12-06.md)**
+- **[Lab VM tools 12/08: lab-vm-desktop, lab-fastapp-install (MSI from container), lab-harness-ssms, lab-harness-apps-update (upgrade only), lab-eval-check/rearm; run on all pairs; committed local 1a4c4034+6f4621ae+43425eb9](project_lab_vm_tools_2026-12-08.md)**
+- **[Lab VM access: corpproxmox01:<port> forwards lab-access-fwd-* (RDP 339xx, ssh 229xx, SQL 144xx); corp DHCP IPs also direct; Royal TS prompt D:\Tmp\Access.md (12/08)](reference_lab_vm_corp_ips_direct_access_2026-12-08.md)**
 - **[Lab VMs = 16 vCPU (8 EPYC cores + SMT, pinned), SQL 160 GB / app 128 GB; IaaS SMVM2/SMVMDB2 = 32 logical (16 cores) Xeon 8370C, 256 GB (12/06)](reference_lab_vs_iaas_hardware_2026-12-06.md)**
 - **[Lab CLI = C:\Deploy\CrewChief-Lab\cli (release-aware), NOT C:\Deploy\CrewChief\cli; resume drops --param values (12/06)](reference_lab_cli_is_crewchief_lab_cli_2026-12-06.md)**
 - **[Lab releases side by side: lab-release-new / lab-release-switch = stop/start containers, no rebuild; 26R4 = latest build (12/06)](feedback_lab_version_switch_save_first.md)**
