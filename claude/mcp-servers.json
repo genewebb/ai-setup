@@ -21,17 +21,6 @@
       ],
       "env": {}
     },
-    "memory": {
-      "type": "stdio",
-      "command": "npx",
-      "args": [
-        "-y",
-        "@modelcontextprotocol/server-memory"
-      ],
-      "env": {
-        "MEMORY_FILE_PATH": "%USERPROFILE%\\ai\\memory\\memory.jsonl"
-      }
-    },
     "profiseeMcpLocal": {
       "type": "http",
       "url": "https://corpltr94.corp.profisee.com/profisee/mcp",

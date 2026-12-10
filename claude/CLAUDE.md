@@ -44,11 +44,10 @@ Precedence: this section outranks terseness/persona settings (including caveman 
 Complete these steps IN ORDER before responding to any request:
 
 1. **Read todo list** - Check for existing tasks from previous sessions
-2. **Check memory** - Search for relevant stored context
-3. **Evaluate skill promotion** - Entity has 10+ observations? Load `skill-promotion` skill and suggest promoting
-4. **Check skills** - Before ANY response (including clarifying questions), invoke the Skill tool if there's even a 1% chance a skill applies
-5. **Create/update task list** - If request involves 2+ steps or any code changes
-6. **Think systematically** - For debugging, architecture, or multi-file changes, reason step by step before acting (use a sequential-thinking tool only if one is actually loaded)
+2. **Check memory** - `MEMORY.md` is already loaded; open the memory files and sub-indexes that match the task
+3. **Check skills** - Before ANY response (including clarifying questions), invoke the Skill tool if there's even a 1% chance a skill applies
+4. **Create/update task list** - If request involves 2+ steps or any code changes
+5. **Think systematically** - For debugging, architecture, or multi-file changes, reason step by step before acting (use a sequential-thinking tool only if one is actually loaded)
 
 This applies even if a session summary is provided. Summaries may be stale.
 
@@ -85,27 +84,17 @@ Create a task list for any work with 2+ steps. Rules:
 
 ## Memory
 
-Use both the **MCP memory knowledge graph** and any built-in memory system actively. In **Claude Code**, the file-based auto-memory (`~/.claude/memory`, indexed by `MEMORY.md`) is the **primary** memory; use the MCP knowledge graph for facts that other clients (Copilot, OpenCode, Cline) also need. In other clients, the MCP memory knowledge graph is primary and built-in memory (e.g., Copilot `/memories/`) is a supplement.
+The file-based auto-memory (`~/.claude/memory`, indexed by `MEMORY.md`) is the **only** memory store. The MCP knowledge graph, the Qdrant indexes and the Obsidian vault memory folder were retired on 2026-12-10: do not read or write them.
 
 | Trigger                      | Action                      |
 | ---------------------------- | --------------------------- |
-| Start of any conversation    | Search for relevant context |
+| Start of any conversation    | Open the memory files that match the task |
 | User states a preference     | Store immediately           |
 | You learn something reusable | Store it                    |
 | You solve a tricky problem   | Store the solution pattern  |
 | End of significant work      | Store learnings             |
 
 **What to store**: user preferences, project context, architecture decisions, recurring fix patterns, entity relationships.
-
-### Tool Disambiguation
-
-| Purpose | Use These Tools | NOT These |
-|---------|----------------|-----------|
-| Session memory / knowledge graph (startup memory check, storing preferences, learnings) | `mcp__memory__search_nodes`, `mcp__memory__read_graph`, `mcp__memory__create_entities`, `mcp__memory__add_observations`, `mcp__memory__open_nodes` | `qdrant-find`, `qdrant-store` |
-| Search Obsidian work notes (past sessions, project docs, meeting notes) | `qdrant-work_qdrant-find` | `memory_*` tools |
-| Search indexed source code (implementations, patterns, examples) | `qdrant-code_qdrant-find` | `memory_*` tools |
-
-**⚠️ WARNING**: The Qdrant tools may describe themselves as "memory" tools — this is misleading. Qdrant tools are RAG (semantic search) indexes, not the knowledge graph. When the startup checklist says "Check memory," use `mcp__memory__*` tools ONLY. Use Qdrant tools for deeper contextual search when you need to find specific past work, code patterns, or project documentation.
 
 ---
 
@@ -190,10 +179,7 @@ After compacting: read memory, check todo list, resume work.
 
 ---
 
-## Obsidian vault memory
-
-Durable memory lives at `{VaultWorkRoot}\03 Shared\Memory`.
-Its full operating contract is that folder's own `CLAUDE.md` - read it before any vault memory work.
+## Obsidian vault
 
 Never read, list, search, or summarize `{VaultWorkRoot}\00 Credentials\`,
 or any other `00 Credentials\` folder in any vault, in case stale copies remain.
