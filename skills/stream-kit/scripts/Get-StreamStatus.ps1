@@ -535,7 +535,11 @@ function Lines([string] $f) {
 # four ' | ' fields and no 'applied default' / 'default applied' text. Every other line is an applied default.
 # ESCALATE counts only where the line starts with it ('- ESCALATE <task> | '): a default-applied line that says
 # 'ESCALATE only where no safe default' mid-line read as one on 2026-10-30 (kit item IN-20261030162513-6880).
+# An ACTIVATION-GATE notice ('- <local time> ACTIVATION-GATE <gate> (...)', Activate-Group.ps1) is not a question:
+# its gate row carries it and the owner answers it by passing the gate, so it counts with the gates, never as an
+# escalation (kit item IN-20261211001344-8c5f).
 function Test-Escalation([string] $line) {
+    if ($line -cmatch '^\s*(?:-\s+)?(?:\S+\s+){0,4}ACTIVATION-GATE\s+\S') { return $false }
     if ($line -cmatch '^\s*(?:-\s+)?ESCALATE\b|\bOWNER-DECIDES\b' -or $line -match '(?i)\bowner decides\b|\bneeds owner sign-off\b') { return $true }
     if ($line -match '(?i)\bapplied default\b|\bdefault applied\b') { return $false }
     @($line -split '\s\|\s').Count -lt 4

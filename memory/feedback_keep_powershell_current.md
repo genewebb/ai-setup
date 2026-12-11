@@ -26,4 +26,7 @@ silently and preflight looked like a slow Workflow service for hours.
 - Never upgrade on a box while a measured run is active. A new box build includes PS7 from the start.
 - Installed 7.6.10 on 2026-12-04: lab harnesses .213/.223/.233 and container VMs .212/.222/.232; SMVMTR1 already 7.6.10.
 
+- 2026-12-10: lab-vm-desktop (gen_lab.py WIN_DESKTOP) read releases/latest and broke on 7.7.1 ("no win-x64 MSI"); it now
+  takes the highest stable version with a win-x64 MSI from the last 30 releases (7.6.11 on 12/10). Uncommitted.
+
 Related: [[project_lab_prometheus_and_three_pack_test_2026-12-03]], [[reference_lab_harness_install_over_ssh_2026-12-04]].

@@ -625,6 +625,12 @@ try {
     $htmlOp = Get-Content -Raw $pgOp
     Case 'OWNER-PROMPTS: page renders 1 owner question and 1 owner prompt tile' (($htmlOp -match '<b>1</b><span>owner questions &middot; 0 applied') -and ($htmlOp -match 'href="#owner-prompts"><b>1</b><span>owner prompts</span>')) 'tiles not 1 and 1'
     Case 'OWNER-PROMPTS: prompt panel lists tab, session and blocked command; resolved prompt absent' (($htmlOp -match 'id="owner-prompts"') -and ($htmlOp -match 'Builder 7</td><td class="id">build-prompt-1</td><td class="note">Bash: destructive-path-guard: stubcmd</td>') -and ($htmlOp -notmatch 'build-prompt-2')) 'prompt panel row wrong or resolved leaked'
+    # ACTIVATION-GATE (kit item IN-20261211001344-8c5f): a gate notice Activate-Group writes is not an escalation.
+    $qfPrevAg = Get-Content $qf
+    Set-Content $qf @('- 2026-12-08 10:12 EST ACTIVATION-GATE G9.T36 (G9 is the focus group): Owner gate: one run. Run /stream-integrate gate G9.T36 pass|fail when its evidence is ready.', '- ESCALATE G1.T9 | real owner question with no default')
+    $sqAg = & "$S\Get-StreamStatus.ps1" -Repo $repo -Json | ConvertFrom-Json
+    Case 'ACTIVATION-GATE: a gate notice is not an escalation; a real one still is' ((@($sqAg.owner.escalations).Count -eq 1) -and ((@($sqAg.owner.escalations) -join ' ') -match 'G1\.T9')) ('escalations ' + (@($sqAg.owner.escalations) -join ' || '))
+    Set-Content $qf $qfPrevAg
     # SINCE-SEEN (kit item IN-20261123164859-56f4): the page lists what moved after the owner's last-seen marker.
     $ssPg = Join-Path $Scratch 'status-seen.html'
     $ssFile = Join-Path $repo '.streams\owner\last-seen.json'

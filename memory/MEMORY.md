@@ -7,6 +7,7 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - [vNext/Speedy plan + design](index_vnext_plan_design.md) · [Speedy requirements + trackers](index_speedy_requirements.md)
 
 ## How Gene wants me to work
+- **TOP RULE: [no change may impact the CorpProxMox01 isolation topology (pins, housekeeping CPUs, NUMA, own disks, own SQL instances); ask Gene first (12/10)](feedback_never_change_isolation_topology_2026-12-10.md)**
 - [Voice = caveman + Truth format](feedback_voice_caveman_plus_truth_format.md) · **[EVERY decision = AskUserQuestion + recommendation](feedback_questions_via_askuserquestion.md)** · [prompts: FULL paths + Suggestion block](feedback_prompts_full_paths_with_suggestions.md)
 - Workstyle: [do it right, never patch](feedback_do_it_right_not_a_patch.md) · [plain English + before/after](feedback_explain_plain_english_with_example.md) · [verify, no guessing](feedback_verify_no_guessing.md) · [scope discipline](feedback_scope_discipline.md) · [implement autonomously](feedback_implement_autonomously.md) · [review whole subsystem](feedback_review_whole_subsystem_not_serially.md) · [full script every iteration](feedback_full_script_every_iteration.md) · [user rebuilds app](feedback_user_rebuilds_app.md)
 - [CORPLTR94 = laptop, never a lab/pack rollout box; CORPLTR94 in pack git = placeholder](feedback_corpltr94_not_a_rollout_box.md)
@@ -74,39 +75,10 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - **[Matching index skips records (stamp vs ID order): bug, fixed in matching 28abed1da 11/12, SMVM2 26.4.0 build 9201562ec lacks it; sparse NULLs are data](reference_matching_index_skip_stamp_order_bug_2026-12-02.md)**
 - **[Test server 12/01 DECIDED: no TA/CC Linux port; IaaS Windows drives testing until Speedy (v1 parity, dial v2)](project_test_server_linux_speedy_v1_2026-12-01.md)**
 - **[CorpProxMox01 lab 12/02: cclab1-5 names via host nginx, LE cert pull, Entra app + CorpProxMox01Lab secrets; pair3 rebuilt on cclab1 12/02 17:19, Entra sign-in reaches Profisee; 12/03 Entra admin + Speed_Merchants GROUP sign-in WORK (groups claim + common-admin-group-set, 3447519a); next AD group for Windows packs; lab runner = C:\Deploy\CrewChief-Lab data + deployed cli](project_lab_names_signin_cert_2026-12-02.md)**
-- **[Speedy NU1900 11/30: not a build failure; fix = NuGet.config auditSources nuget.org (G30.T004 in G41); feed credential FIXED 12/04 (user NuGet.Config env-ref)](project_speedy_nu1900_auditsources_2026-11-30.md)**
-- [Speedy owner answers 11/29: lab gates schedule (G15.G08 on CorpProxMox01 later), fleet-safe flag, Shuffle, perf cost per VM](project_speedy_owner_answers_2026-11-29_gates_stepsearch.md)
-- **[Connect + common pack generators moved into speed-merchants CrewChief/packs/tools/generators 11/25 (0ea86a68)](project_pack_generators_in_speed_merchants_2026-11-25.md)**
-- **[CrewChief ssh + WindowsContainer + SqlContainer steps 11/25: live Logs/WaitHealthy/Verify pass (a99164a8); Connect lane d6392079 + Providers fd44bd51; pair CrewChief C:/Deploy/CrewChief-Pair waits on Gene secrets](project_crewchief_container_steps_2026-11-25.md)**
-- **[Profisee container: configure only on DB CREATE (reconfigure on existing DB blanks ClientId/ClusterId/S2S key, 11/27); pin --hostname; file repo account](reference_profisee_container_hostname_binding.md)**
 - [WS2025 VMs: always newest eval ISO in S:\ISOs](feedback_ws2025_eval_iso_latest.md)
 - **[Always keep PowerShell 7 current on every Windows box (newest MSI release; 7.6.10 LTS 12/04); 5.1-only harness broke health waits](feedback_keep_powershell_current.md)**
-- **[SMVMDB3 2.5M match-attr updates 11/26: Mutation AddToExisting backfill + stg RetailClient_Upd; staged, merge EXEC pending](project_smvmdb3_matchupdate_2026-11-26.md)**
-- **[Competitive perf 11/23: frame as TCO per TPS (SaaS vs SaaS); data-request doc beside the Sales docx; stewardship ~1 req/s at any user label](project_competitive_perf_framing_2026-11-23.md)**
-- **[Profisee SQL on Linux DBs start with isolation final-setup settings (TAI 14.4.0), sized per box](project_profisee_db_start_settings_2026-11-20.md)** · [Profisee registry: containers_updated.txt token lists all; 2026r1-r4 Windows images (win22/win25), no Linux image](reference_profisee_container_registry_2026-11-20.md)
-- **[CORPSQL03 to Proxmox 11/09: now CorpProxMox01, installed 11/16; host facts, SSH key, decisions](project_corpsql03_proxmox_conversion_2026-11-09.md)**
-- [QA Connect box 26R3QA 11/09: pack zip verified vs repo; doc gaps listed](project_qa_connect_box_26r3qa_2026-11-09.md)
-- **[Multi-version lanes 11/09: per-lane version/build/name/prep decided; 26R4 config waits on Gene's code pull](project_multi_version_lanes_2026-11-09.md)**
-- **[DATA00030/CNX00080 after restore = backup configured before last Configuration (stale service ids); every pack test configures its base at start; packs are GENERATED](reference_pack_base_backup_must_match_build.md)**
-- **[Manager nested step tree + focus UI + History tab, CrewChief live step file 11/07: built, uncommitted, not deployed](project_manager_step_tree_focus_ui_2026-11-07.md)**
-- **[Mid-release round runner plan 11/07: install pack + .NET TestAutoManager app (service on SMVMTR1, SQLite), lanes, status; D1-D21; 11/08 3-lane role tabs + after:all + {size} built](project_mid_release_round_runner_plan_2026-11-07.md)**
-- **[Test lab + cadence: SMVM1-3 Connect/CRUD, CORPVMHA1/CORPSQL03 large, 26R3 now, 26R4 next](project_test_lab_topology_cadence.md)**
-- **[DBs to copy to shared repo for a FULL CLONE (SMVM2/SMVM3) + Profisee restore-configure-rebackup rule](project_pack_backup_inventory_new_machine_2026-11-07.md)**
-- **[CRUD pack 11/07: sizes, stewardship by time (1-60 min) or count (10-1000 it), full-restore reset, BR removal, schedules, proof test, 26R3T SMVM1](project_crud_pack_design_2026-11-07.md)**
-- **[SMVMTR1 Connect+Matching 1K verified 11/07; SMVM2 now TR1's P2P target](project_smvmtr1_packs_verified_2026-11-07.md)**
 - **[Red is red: fix the check, never explain a false red away; building blocks declare caller values in 'inputs'](feedback_red_is_red_declared_inputs.md)**
 - **[Each pack own ModelSource<Pack> DB, name only from <family>/databases:ModelSourceDB (SQL, service configs, TestAuto)](feedback_pack_own_source_database.md)**
 - **[Tags used on workflows (incl. AUTO: IDs) must exist in TestAutoTags](feedback_tags_must_exist_in_testautotags.md)**
-- [Speedy posts direct to DW with real SQL types; Profisee metrics store raw seconds](project_speedy_posts_direct_to_dw.md)
-- [Matching test board: SMVMTR1 /MatchingTesting/Status.html, BOARD data + build-status.sh](project_matching_test_board_2026-11-05.md)
-- **[Pack docs = CrewChief in-app help 'Packs' only; Connect = blueprint for Matching/CRUD; runner checked in 11/06](project_pack_docs_in_app_help_2026-11-06.md)**
-- [Post-run collection slow: 3c records matching never touches](reference_postrun_collection_slow_dns_outage_2026-10-29.md) · [manual monitor marker insert](reference_manual_monitor_marker_insert.md)
-- [PROD TestAuto SQL = wus2-pc-profisee-sqlserver-0 / pc-speedmr-prd-db via speedmerchants-prod-mssql MCP](reference_testauto_prod_sql_server.md)
-- **[speedmerchantstest REST = PROD DB; step config >4000 chars stored NULL silently; {% %} escape](reference_scenariomgt_rest_writes_prod_4000_limit.md)**
-- **[TestAuto restart mid-run orphans the Poll job: run stays Running forever, metrics lost](reference_testauto_restart_orphans_running_scenario.md)**
-- **[Profisee services stay cold after recycle/restore: warm via /rest/health or Monitor drains nothing](reference_profisee_cold_service_after_recycle.md)**
-- [Portal hangs, health green: Data ShiftPartitions job holds Sch-M on t$Entity behind matching; kill = Hangfire retry](reference_partition_job_blocks_portal_during_matching.md)
-- **[Agent verification 11/22: framework v1 done (4 kinds, gates, B1-B8, rubric), 5 assessments; next Speedy v1 assessment + profile; route census maybe superseded](project_speedy_agent_verification_requirements_2026-11-22.md)**
-- **[1M S1 on 26.4.0.746 fails: matching SaveHasTokensAsync deadlocks (f3ef33233), strategy cancelled; TestAuto Idle poll stays green 12/02](reference_matching_hastoken_deadlock_26_4_2026-12-02.md)**
 
-- [Older active work, Oct to early Nov 2026](index_older_active_work.md)
+- [Older active work: Oct to early Dec 2026](index_older_active_work.md)
