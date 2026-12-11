@@ -1,6 +1,6 @@
 ---
 name: stream-integrate
-description: v0.26. Stream kit skill 4 of 5. It runs unattended, never prompts, and there is only ever one running per repo. It wakes at least every 10 minutes, even while a suite run is going, and each cycle first handles the oldest open item in its inbox (.streams\inbox\stream-integrate.md), then applies each built, verified patch to the dirty main tree as soon as it is ready and re-runs that task's grader there. When a whole group is integrated it starts one Tier 2 run (Start-SuiteRun.ps1, in a snapshot of main, so main stays open), the scripts screen flaky tests and attribute failures to fix tasks, a Tier 3 retest runs only the failed tests once the fixes land, and Test-GroupClose.ps1 says when the group may close; then it activates the next group (Activate-Group.ps1). Use for /stream-integrate (run under /loop), /stream-integrate once, /stream-integrate gate <task> pass|fail "<note>", /stream-integrate status.
+description: v0.27. Stream kit skill 4 of 5. It runs unattended, never prompts, and there is only ever one running per repo. It wakes at least every 10 minutes, even while a suite run is going, and each cycle first handles the oldest open item in its inbox (.streams\inbox\stream-integrate.md), then applies each built, verified patch to the dirty main tree as soon as it is ready and re-runs that task's grader there. When a whole group is integrated it starts one Tier 2 run (Start-SuiteRun.ps1, in a snapshot of main, so main stays open), the scripts screen flaky tests and attribute failures to fix tasks, a Tier 3 retest runs only the failed tests once the fixes land, and Test-GroupClose.ps1 says when the group may close; then it activates the next group (Activate-Group.ps1). Use for /stream-integrate (run under /loop), /stream-integrate once, /stream-integrate gate <task> pass|fail "<note>", /stream-integrate status.
 ---
 
 # stream-integrate
@@ -265,6 +265,12 @@ When the group's integration task has a grader (`artifacts.grader`), `Close-Grou
 work the integration ticket asks for, such as an evidence matrix or a saved `CLOSE-OK` record, which the close rule does
 not see. A non-zero exit is `NOT-CLOSED` (exit 1, log `.streams\logs\<it>.grader.close.txt`) and nothing is written: do
 that work, then run `Close-Group.ps1` again. `-DryRun` names the grader (`GRADER <it> would run`) without running it.
+
+An impact close (`Invoke-ImpactRetest.ps1`, then `Test-GroupClose.ps1 -Impact` and `Close-Group.ps1 -Impact`) reads
+`.streams\logs\<G>.impact.txt`, which is tied to the HEAD it ran on. When commits land after the log was written,
+run `Invoke-ImpactRetest.ps1 -Resume` (v0.27, kit item IN-20261211160405-38b2): it re-runs only the rows whose write
+set holds a file the new commits changed, plus every class line, keeps the other lines, moves the log to the new HEAD
+and prints `IMPACT-MOVED`. `-Retry` on a moved HEAD still refuses and says to run `-Resume` first.
 
 Then, in the same cycle, activate the next group: `Activate-Group.ps1 -Repo <repo> -Session <you> -Group <next focus group>`
 (2026-10-05 priority-focus-design 3.2; no tokens). It sends every ticketed row of the new focus set whose write set, or

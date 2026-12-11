@@ -1,4 +1,4 @@
-﻿# Self-test of the kit's recovery paths against throwaway git repos (removed at the end with their worktrees):
+# Self-test of the kit's recovery paths against throwaway git repos (removed at the end with their worktrees):
 # grader identity and since time, grader-suspect vs code-defect on a red main, prior-patch reuse, role inboxes,
 # fix tasks after landing, and grader portability. Real scripts, real git; nothing is mocked.
 #   pwsh -NoProfile -File Test-StreamKitRecovery.ps1                         every section (about 40 minutes)
@@ -694,6 +694,21 @@ Case 'integrated>ticketed allowed for integrate only (census hold undo)' (($scri
     $o22h2 = @(& "$S\Integrate-Patch.ps1" -Repo $r22h -Session integ-22h)
     $subj22h = @(git -C $r22h log --format=%s "$head22h..HEAD")
     Case '22h the dependent flushes the hold: both rows committed, hold cleared' (@($o22h2 | Where-Object { $_ -like 'COMMITTED G1.A * (census flush)' }).Count -eq 1 -and (T $r22h 'G1.B').state -eq 'integrated' -and $subj22h.Count -eq 2 -and ($subj22h -join ',') -match 'G1\.A:' -and ($subj22h -join ',') -match 'G1\.B:' -and -not ((Test-Path $uc22h) -and (Get-Content -Raw $uc22h) -match 'G1\.A')) (($o22h2 -join ' | ') + ' :: ' + ($subj22h -join ','))
+    # 22i A row whose dependency is census-held never batches (kit item IN-20261211173712-7395): it drains singly, so
+    # the flush commits the dependency first and HEAD never holds the dependent alone.
+    $r22i = New-Repo 'r22i' ([ordered]@{ 'G1.A' = (ContentGrader 'G1.A' 'ok'); 'G1.B' = (ContentGrader 'G1.B' 'ok'); 'G1.C' = (ContentGrader 'G1.C' 'ok') }); $repos += $r22i
+    $tj22i = Join-Path $r22i '.streams\tasks.json'; $d22i = Get-Content $tj22i -Raw | ConvertFrom-Json
+    ($d22i.tasks | Where-Object { $_.id -eq 'G1.B' }).dependsOn = @('G1.A'); ($d22i.tasks | Where-Object { $_.id -eq 'G1.C' }).dependsOn = @('G1.A'); $d22i | ConvertTo-Json -Depth 20 | Set-Content $tj22i
+    Set-Census22c $r22i '\.txt$'
+    @{ census = @{ script = '.streams\checks\census.ps1'; paths = '\.txt$' }; drain = @{ deferCensus = $true; batchMax = 3 } } | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $r22i '.streams\config.json')
+    [void](Build $r22i 'G1.A' 'A ok' 'build-1'); [void](Build $r22i 'G1.B' 'B ok' 'build-2'); [void](Build $r22i 'G1.C' 'C ok' 'build-3')
+    $head22i = git -C $r22i rev-parse HEAD
+    $o22i1 = @(& "$S\Integrate-Patch.ps1" -Repo $r22i -Session integ-22i)
+    $o22i2 = @(& "$S\Integrate-Patch.ps1" -Repo $r22i -Session integ-22i)
+    $subj22i = @(git -C $r22i log --reverse --format=%s "$head22i..HEAD")
+    $iA22i = [array]::FindIndex([string[]]$subj22i, [Predicate[string]] { param($x) $x -like 'G1.A:*' })
+    $iB22i = [array]::FindIndex([string[]]$subj22i, [Predicate[string]] { param($x) $x -like 'G1.B:*' -or $x -like 'G1.C:*' })
+    Case '22i a dependent of a census-held row is not batched ahead of it: the held row commits first' (@($o22i1 | Where-Object { $_ -like 'HELD-COMMIT G1.A *' }).Count -eq 1 -and @($o22i2 | Where-Object { $_ -like 'BATCH-LANES*' -or $_ -like 'PUSHED BATCH*' }).Count -eq 0 -and $iA22i -ge 0 -and ($iB22i -lt 0 -or $iA22i -lt $iB22i)) ("1: $($o22i1 -join ' | ') 2: $($o22i2 -join ' | ') log: $($subj22i -join ' / ')")
     $r22hc = Chain22h 'r22hc' $true 'B ok MARK'; $repos += $r22hc
     [void](& "$S\Integrate-Patch.ps1" -Repo $r22hc -Session integ-22h)
     $o22hc = @(& "$S\Integrate-Patch.ps1" -Repo $r22hc -Session integ-22h)
@@ -2069,6 +2084,32 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     [IO.File]::WriteAllLines($ib40h, @([IO.File]::ReadAllLines($ib40h) | ForEach-Object { if ($_ -match "^- $hi40 \|.*\| held \|") { $_ -replace 'until: \S+', "until: $past40" } else { $_ } }))
     $ph40 = & "$S\Claim-Task.ps1" -Repo $r40 -Role build -Session 'build-40h' | ConvertFrom-Json
     Case 'claim churn: a held item whose until passed parks nothing' ($ph40.id -eq 'G1.A') "claimed $($ph40.id)"
+    # An item held until ITS OWN row integrates waits on that row and must not park it: G48.T026 sat held by a dead build
+    # unit with 'after: G48.T026 integrated', so no claim could take the row and the hold could never end. Only another
+    # session with -Steal may close such a hold, and only once its holder is dead (kit item IN-20261211205231-de11).
+    [void](& "$S\Update-Task.ps1" -Repo $r40 -Task 'G1.A' -Role build -Session 'build-40h' -To ticketed -Release -Note 'test: released for the self-hold case')
+    $ss40 = @(& "$S\Send-InboxItem.ps1" -Repo $r40 -To stream-build -From 'build-40dead' -Kind request -Task 'G1.A' -Ask 'test: wait for my own row' -Evidence '-')
+    $si40 = @($ss40 -join ' ' -split ' ' | Where-Object { $_ -like 'IN-*' })[0]
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-build -Id $si40 -Status taken -By 'build-40dead')
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-build -Id $si40 -Status held -By 'build-40dead' -After 'G1.A' -State integrated)
+    $sc40 = @(& "$S\Claim-Task.ps1" -Repo $r40 -Role build -Session 'build-40i' 3>&1 2>&1) -join ' '
+    Case 'self-hold: an item held after its own row lands does not park that row' ($sc40 -match '"id":\s*"G1\.A"') $sc40
+    $sn40 = (& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-build -Id $si40 -Status declined -By 'coord-40' -Note 'test') -join ' '; $snc40 = $LASTEXITCODE
+    Case 'self-hold: another session cannot close a held item without -Steal' (($snc40 -eq 8) -and ($sn40 -like 'NOT-HELD*')) "exit $snc40 $sn40"
+    $sy40 = (& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-build -Id $si40 -Status declined -By 'coord-40' -Steal -Note 'test') -join ' '; $syc40 = $LASTEXITCODE
+    Case 'self-hold: -Steal refuses a held item inside the role limit' (($syc40 -eq 8) -and ($sy40 -like 'HELD*')) "exit $syc40 $sy40"
+    $old40 = (Get-Date).ToUniversalTime().AddHours(-3).ToString('o')
+    [IO.File]::WriteAllLines($ib40h, @([IO.File]::ReadAllLines($ib40h) | ForEach-Object { if ($_ -match "^- $si40 \| [^|]+ \| build-40dead \| held \|") { $_ -replace "^(- $si40 \| )[^|]+( \|)", "`${1}$old40`$2" } else { $_ } }))
+    $sd40 = (& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-build -Id $si40 -Status declined -By 'coord-40' -Steal -Note 'test: dead holder') -join ' '; $sdc40 = $LASTEXITCODE
+    $sl40 = @([IO.File]::ReadAllLines($ib40h) | Where-Object { $_ -match "^- $si40 \|" })[-1]
+    Case 'self-hold: -Steal closes a dead holder''s held item past the limit' (($sdc40 -eq 0) -and ($sl40 -match 'declined \| STOLEN from build-40dead')) "exit $sdc40 $sd40 / $sl40"
+    $sb40 = @(& "$S\Send-InboxItem.ps1" -Repo $r40 -To stream-build -From 'build-40i' -Kind request -Task 'G1.A' -Ask 'test: live holder' -Evidence '-')
+    $bi40 = @($sb40 -join ' ' -split ' ' | Where-Object { $_ -like 'IN-*' })[0]
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-build -Id $bi40 -Status taken -By 'build-40i')
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-build -Id $bi40 -Status held -By 'build-40i' -After 'G1.A' -State integrated)
+    [IO.File]::WriteAllLines($ib40h, @([IO.File]::ReadAllLines($ib40h) | ForEach-Object { if ($_ -match "^- $bi40 \| [^|]+ \| build-40i \| held \|") { $_ -replace "^(- $bi40 \| )[^|]+( \|)", "`${1}$old40`$2" } else { $_ } }))
+    $sv40 = (& "$S\Set-InboxItem.ps1" -Repo $r40 -Skill stream-build -Id $bi40 -Status declined -By 'coord-40' -Steal -Note 'test') -join ' '; $svc40 = $LASTEXITCODE
+    Case 'self-hold: -Steal refuses a held item whose holder still writes to the board' (($svc40 -eq 8) -and ($sv40 -like 'HELD*')) "exit $svc40 $sv40"
 
     # ---- 26. A NON-GATE ROW THAT DEPENDS ON ITS OWN GROUP'S INTEGRATION TASK DEADLOCKS THE GROUP. stream-integrate
     # claims the integration task once every code, docs and mockup row in the group is integrated, and Claim-Task.ps1

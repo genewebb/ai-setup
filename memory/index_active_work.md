@@ -2,6 +2,9 @@ Active work, newest first. Full status is in each file. Opened on demand from ME
 
 ## Active work (newest first; full status in each file)
 - **[Speedy agents = Aisey 26R4 multi-model (12/10): all providers, eval per model, Aisey layout + Speedy style, Q1-Q5 answered; proposal staged SMVMTR1 D:\Laptop\aisey-multimodel for planner](project_speedy_aisey_multimodel_2026-12-10.md)**
+- [CRUD base holds 2,716 leftover `<code>_New` TDATA records = cause of stewardship 8603; fix = rename to codes above max in crud-base-create, CRUD hold until try 3 ends (12/11)](reference_crud_base_leftover_new_records_2026-12-11.md)
+- **[Lab rule 12/11: a cell's 2nd failure = root cause + fix + rerun until pass (supersedes red-and-skip); driver blocks dependents](feedback_lab_second_failure_rca_fix_rerun_2026-12-11.md)**
+- **[Lab harness secrets are separate from SMVMTR1's: edit one value in-process (pwsh + DPAPI LocalMachine), only with Gene's ok; Snowflake 390144 fix 12/11](reference_lab_harness_secret_edit_in_process_2026-12-11.md)**
 - **[ADO 169077 CPTI all workloads on CorpProxMox01: 20 tasks; 1M every pack, 10M Matching only; 26R4P = official pre-release, not 26R4T (12/08)](project_cpti_run_all_workloads_169077_2026-12-08.md)**
 - **[NEXT after 26R2 matching: pack docs, C# port of pack generators = Speedy v1 wizard (generate+run, lab pairs only after backups), goal G49, requirements, build plan, NO build (12/07)](project_speedy_pack_run_wizard_2026-12-07.md)**
 - **[Lab multi-release 12/06: 3 test sets on 25R4/26R1/26R2, build 25R4 then upgrade forward, CLU last; plan docs/lab/2026-12-06-multi-release-plan.md](project_lab_multi_release_25r4_plan_2026-12-06.md)**

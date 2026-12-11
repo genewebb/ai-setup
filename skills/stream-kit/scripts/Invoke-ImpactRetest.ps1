@@ -25,10 +25,11 @@ param(
     [string] $Session = 'integrate',
     [string[]] $Classes = @(),
     # Re-runs only the FAIL lines of the existing <G>.impact.txt (after a fix), in place, and rewrites its SUMMARY.
-    # Refused (exit 2) when main's HEAD is no longer the header's head: a moved tree needs a whole new retest.
+    # Refused (exit 2) when main's HEAD is no longer the header's head: -Resume first brings the log to the new head.
     [switch] $Retry,
     # Continues a retest that stopped before its SUMMARY (a killed session): runs only the landed rows and -Classes
-    # with no line yet, then writes the SUMMARY over every line. Same HEAD rule as -Retry. FAIL lines stay; follow
+    # with no line yet, then writes the SUMMARY over every line. On a moved HEAD it re-runs the rows whose write set the
+    # new commits touch, and every class, and keeps the other lines (it refuses only when git cannot diff the heads). FAIL lines stay; follow
     # with -Retry for those.
     [switch] $Resume,
     # The tree the checks and classes build and run in (a detached worktree of main), when main is busy with the
@@ -46,8 +47,10 @@ param(
     # Runs the row checks in N lanes at once (kit item IN-20261206082715-de8b): lane 1 is -Tree, each other lane a detached
     # worktree of -Tree's HEAD plus its tracked dirty diff under {WorktreesRoot}\<repo>-scratch, built cold once and
     # removed at the end. A check naming docker, bash, Tests.Browser, Tests.E2E, playwright or Perf, and every documents-only row, stays in
-    # lane 1, one after another: a lane tree lacks the ignored e2e stack env (tests\Tests.E2E\.auth\e2e-stack). The log lines are written in row id order, the same lines one lane writes. -Retry and
-    # -Resume always run in one lane. Default 1.
+    # lane 1, one after another: a lane tree lacks the ignored e2e stack env (tests\Tests.E2E\.auth\e2e-stack). The log lines are written in row id order, the same lines one lane writes. -Resume
+    # runs the rows it has left in lanes the same way; -Retry always runs in one lane. Default 1, because each lane is a
+    # cold build of the whole tree; on a host with free cores give the integrator -Lanes [Math]::Min(4, [Math]::Floor(cores / 4)),
+    # at least 1 (each check build takes about 4 cores), and only when the host runs no suite leg.
     [ValidateRange(1, 8)] [int] $Lanes = 1,
     # Lane child only: the row ids this lane runs, and the file its result lines go to (no header, summary or decision).
     [string[]] $Only = @(),
@@ -69,6 +72,17 @@ $head = (git -C $Tree rev-parse HEAD).Trim()
 $dirtyCount = @(git -C $Tree status --porcelain --untracked-files=no).Count
 $logPath = Join-Path $Repo ".streams\logs\$Group.impact.txt"
 $utc = { (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+# A main-tree retest builds the tree an integrator landing changes under it: Integrate-Patch applies a patch, grades it
+# and may reverse it while a check compiles. Warn, never refuse: the integrator may choose to run beside its own drain.
+function Test-FileHeldOpen([string] $Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    try { $fs = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None); $fs.Dispose(); $false } catch [IO.IOException] { $true } catch { $false }
+}
+if ($Tree -eq $Repo -and -not $LaneOut) {
+    if (Test-FileHeldOpen (Join-Path $P.Root 'integrate-patch.lock')) { [Console]::WriteLine("WARN IMPACT-LANDING an Integrate-Patch drain holds $($P.Root)\integrate-patch.lock: the checks build the main tree under a landing patch; pass -Tree <worktree of main> or retry after the drain") }
+    $mainLock = Get-MainTreeLockState $P
+    if ($mainLock) { [Console]::WriteLine("WARN IMPACT-LANDING main-grader.lock held by '$($mainLock.holder)' for $($mainLock.minutes) min: the checks build the main tree under that grade; pass -Tree <worktree of main> or retry after it") }
+}
 function Write-ImpactLine([string] $Text) { Add-Content -LiteralPath $logPath -Value $Text; [Console]::WriteLine($Text) }
 # Failure evidence (kit item IN-20261206130639-6689): a check keeps one line per failed test and deletes its trx, so a
 # failure that does not reproduce cannot be diagnosed. Each attempt gets .streams\logs\<G>.impact\<row>\<utc stamp>\
@@ -242,68 +256,11 @@ if ($LaneOut) {
     Set-Content -LiteralPath $LaneOut -Value $out
     exit 0
 }
-if ($Resume) {
-    if (-not (Test-Path -LiteralPath $logPath)) { "REFUSED no $Group.impact.txt to resume"; exit 2 }
-    $lines = @(Get-Content -LiteralPath $logPath)
-    if ($lines[0] -notmatch "^IMPACT-RETEST $([regex]::Escape($Group)) head (\S+) ") { "REFUSED $Group.impact.txt has no header"; exit 2 }
-    if ($Matches[1] -ne $head) { "REFUSED main moved from $($Matches[1]) to ${head}: run a whole new impact retest"; exit 2 }
-    $lines = @($lines | Where-Object { $_ -notlike 'SUMMARY *' })
-    Set-Content -LiteralPath $logPath -Value $lines
-    $seen = [Collections.Generic.HashSet[string]]::new()
-    foreach ($l in $lines) {
-        if ($l -match '^(?:PASS|FAIL) class (\S+) ') { $null = $seen.Add("class $($Matches[1])") }
-        elseif ($l -match '^(?:PASS|FAIL|VALID|ACCEPTED|NO-CHECK) (\S+)') { $null = $seen.Add($Matches[1]) }
-    }
-    $todo = @($landed | Where-Object { -not $seen.Contains([string]$_.id) })
-    [Console]::WriteLine("IMPACT-RESUME $Group head $head rows left $($todo.Count) of $($landed.Count)")
-    foreach ($row in $todo) {
-        if (-not $script:docRows.ContainsKey([string]$row.id) -and -not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
-        Write-ImpactLine (Invoke-RowOrValidate ([string]$row.id))
-    }
-    foreach ($spec in $Classes) { if (-not $seen.Contains("class $spec")) { Write-ImpactLine (Invoke-ClassCheck $spec) } }
-    $lines = @(Get-Content -LiteralPath $logPath)
-    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID|ACCEPTED) (?!class )\S+ exit ' }).Count
-    $classCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) class ' }).Count
-    $passCount = @($lines | Where-Object { $_ -like 'PASS *' -or $_ -like 'VALID *' -or $_ -like 'ACCEPTED *' }).Count
-    $failCount = @($lines | Where-Object { $_ -like 'FAIL *' }).Count
-    Write-ImpactLine "SUMMARY $Group rows $rowCount classes $classCount pass $passCount fail $failCount ended $(& $utc)"
-    Add-Decision $P $Session "IMPACT-RETEST $Group resumed at head ${head}: pass $passCount fail $failCount"
-    if ($failCount) { exit 1 }
-    exit 0
-}
-if ($Retry) {
-    if (-not (Test-Path -LiteralPath $logPath)) { "REFUSED no $Group.impact.txt to retry"; exit 2 }
-    $lines = @(Get-Content -LiteralPath $logPath)
-    if ($lines[0] -notmatch "^IMPACT-RETEST $([regex]::Escape($Group)) head (\S+) ") { "REFUSED $Group.impact.txt has no header"; exit 2 }
-    if ($Matches[1] -ne $head) { "REFUSED main moved from $($Matches[1]) to ${head}: run a whole new impact retest"; exit 2 }
-    $lines = @($lines | Where-Object { $_ -notlike 'SUMMARY *' })
-    for ($i = 1; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -match '^FAIL class (\S+) ') { $lines[$i] = (Invoke-ClassCheck $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
-        elseif ($lines[$i] -match '^FAIL (\S+) exit ' -and $retiredIds.Contains($Matches[1])) { $lines[$i] = "RETIRED $($Matches[1]) skipped: the row was retired and never landed"; [Console]::WriteLine($lines[$i]) }
-        elseif ($lines[$i] -match '^FAIL (\S+) exit ') { $lines[$i] = (Invoke-RowOrValidate $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
-    }
-    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID|ACCEPTED) (?!class )\S+ exit ' }).Count
-    $classCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) class ' }).Count
-    $passCount = @($lines | Where-Object { $_ -like 'PASS *' -or $_ -like 'VALID *' -or $_ -like 'ACCEPTED *' }).Count
-    $failCount = @($lines | Where-Object { $_ -like 'FAIL *' }).Count
-    $sum = "SUMMARY $Group rows $rowCount classes $classCount pass $passCount fail $failCount ended $(& $utc)"
-    Set-Content -LiteralPath $logPath -Value (@($lines) + $sum)
-    [Console]::WriteLine($sum)
-    Add-Decision $P $Session "IMPACT-RETEST $Group retry at head ${head}: pass $passCount fail $failCount"
-    if ($failCount) { exit 1 }
-    exit 0
-}
-Set-Content -LiteralPath $logPath -Value "IMPACT-RETEST $Group head $head dirty-files $dirtyCount started $(& $utc)"
-# <G>.impact.tree names the -Tree a whole run used, so Invoke-Watchdog.ps1 keeps it for -Resume and -Retry until the
-# group closes (kit item IN-20261207164005-a5a1); a run on the main tree removes a record an earlier run left.
-$treeRecord = Join-Path $Repo ".streams\logs\$Group.impact.tree"
-if ($Tree -ne $Repo) { Set-Content -LiteralPath $treeRecord -Value $Tree }
-elseif (Test-Path -LiteralPath $treeRecord) { Remove-Item -LiteralPath $treeRecord -Force }
-[Console]::WriteLine("IMPACT-RETEST $Group head $head rows $($landed.Count) classes $($Classes.Count)")
-$passCount = 0; $failCount = 0; $rowCount = 0
-$laneLines = @{}
-$runnable = @($landed | Where-Object { $script:docRows.ContainsKey([string]$_.id) -or (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($_.id).ps1")) })
-if ($Lanes -gt 1 -and $runnable.Count -gt 1) {
+# Runs $Ids in up to $Lanes lanes and returns id -> result line; the caller writes the lines in its own order.
+function Invoke-LaneRows([string[]] $Ids) {
+    $laneLines = @{}
+    $runnable = @($Ids | ForEach-Object { [pscustomobject]@{ id = $_ } })
+    if ($Lanes -le 1 -or $runnable.Count -le 1) { return $laneLines }
     $serialRx = 'docker|\bbash\b|Tests\.Browser|Tests\.E2E|playwright|Perf'
     $serial = [Collections.Generic.List[string]]::new(); $free = [Collections.Generic.List[string]]::new()
     foreach ($row in $runnable) {
@@ -358,7 +315,99 @@ if ($Lanes -gt 1 -and $runnable.Count -gt 1) {
         foreach ($t in $laneTrees) { $null = git -C $Tree worktree remove --force $t 2>&1 }
         Remove-Item -LiteralPath $diffFile -Force -ErrorAction SilentlyContinue
     }
+    return $laneLines
 }
+if ($Resume) {
+    if (-not (Test-Path -LiteralPath $logPath)) { "REFUSED no $Group.impact.txt to resume"; exit 2 }
+    $lines = @(Get-Content -LiteralPath $logPath)
+    if ($lines[0] -notmatch "^IMPACT-RETEST $([regex]::Escape($Group)) head (\S+) ") { "REFUSED $Group.impact.txt has no header"; exit 2 }
+    $oldHead = $Matches[1]
+    if ($oldHead -ne $head) {
+        # A moved HEAD keeps the lines of rows the commits between did not touch: only rows whose write set holds a
+        # changed file, and every class check, run again; the header takes the new head and keeps its start time.
+        $changed = @(git -C $Tree diff --name-only $oldHead $head 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        if ($LASTEXITCODE -ne 0) { "REFUSED main moved from $oldHead to ${head} and git cannot diff the two: run a whole new impact retest"; exit 2 }
+        $touched = [Collections.Generic.HashSet[string]]::new()
+        foreach ($row in $landed) {
+            foreach ($w in @($row.writeSet | ForEach-Object { ([string]$_ -replace '\\', '/').TrimEnd('/') } | Where-Object { $_ })) {
+                if (@($changed | Where-Object { $_ -eq $w -or $_.StartsWith("$w/") }).Count) { $null = $touched.Add([string]$row.id); break }
+            }
+        }
+        $lines = @($lines | Where-Object { -not ($_ -match '^(?:PASS|FAIL) class ') -and -not ($_ -match '^(?:PASS|FAIL|VALID|ACCEPTED|NO-CHECK) (\S+)' -and $touched.Contains($Matches[1])) })
+        $lines[0] = $lines[0] -replace " head $([regex]::Escape($oldHead)) ", " head $head "
+        [Console]::WriteLine("IMPACT-MOVED $Group head $oldHead -> $head files $($changed.Count) rows re-run $($touched.Count)$(if ($touched.Count) { ': ' + (@($touched | Sort-Object) -join ',') })")
+    }
+    $lines = @($lines | Where-Object { $_ -notlike 'SUMMARY *' })
+    Set-Content -LiteralPath $logPath -Value $lines
+    $seen = [Collections.Generic.HashSet[string]]::new()
+    foreach ($l in $lines) {
+        if ($l -match '^(?:PASS|FAIL) class (\S+) ') { $null = $seen.Add("class $($Matches[1])") }
+        elseif ($l -match '^(?:PASS|FAIL|VALID|ACCEPTED|NO-CHECK) (\S+)') { $null = $seen.Add($Matches[1]) }
+    }
+    $todo = @($landed | Where-Object { -not $seen.Contains([string]$_.id) })
+    [Console]::WriteLine("IMPACT-RESUME $Group head $head rows left $($todo.Count) of $($landed.Count)")
+    $laneLines = Invoke-LaneRows @($todo | Where-Object { $script:docRows.ContainsKey([string]$_.id) -or (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($_.id).ps1")) } | ForEach-Object { [string]$_.id })
+    foreach ($row in $todo) {
+        if (-not $script:docRows.ContainsKey([string]$row.id) -and -not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
+        Write-ImpactLine $(if ($laneLines.ContainsKey([string]$row.id)) { $laneLines[[string]$row.id] } else { Invoke-RowOrValidate ([string]$row.id) })
+    }
+    foreach ($spec in $Classes) { if (-not $seen.Contains("class $spec")) { Write-ImpactLine (Invoke-ClassCheck $spec) } }
+    $lines = @(Get-Content -LiteralPath $logPath)
+    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID|ACCEPTED) (?!class )\S+ exit ' }).Count
+    $classCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) class ' }).Count
+    $passCount = @($lines | Where-Object { $_ -like 'PASS *' -or $_ -like 'VALID *' -or $_ -like 'ACCEPTED *' }).Count
+    $failCount = @($lines | Where-Object { $_ -like 'FAIL *' }).Count
+    Write-ImpactLine "SUMMARY $Group rows $rowCount classes $classCount pass $passCount fail $failCount ended $(& $utc)"
+    Add-Decision $P $Session "IMPACT-RETEST $Group resumed at head ${head}: pass $passCount fail $failCount"
+    if ($failCount) { exit 1 }
+    exit 0
+}
+if ($Retry) {
+    if (-not (Test-Path -LiteralPath $logPath)) { "REFUSED no $Group.impact.txt to retry"; exit 2 }
+    $lines = @(Get-Content -LiteralPath $logPath)
+    if ($lines[0] -notmatch "^IMPACT-RETEST $([regex]::Escape($Group)) head (\S+) ") { "REFUSED $Group.impact.txt has no header"; exit 2 }
+    $oldHead = $Matches[1]
+    if ($oldHead -ne $head) {
+        # A moved HEAD keeps the lines of rows the commits between did not touch: only rows whose write set holds a
+        # changed file, and every class check, run again; the header takes the new head and keeps its start time.
+        $changed = @(git -C $Tree diff --name-only $oldHead $head 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        if ($LASTEXITCODE -ne 0) { "REFUSED main moved from $oldHead to ${head} and git cannot diff the two: run a whole new impact retest"; exit 2 }
+        $touched = [Collections.Generic.HashSet[string]]::new()
+        foreach ($row in $landed) {
+            foreach ($w in @($row.writeSet | ForEach-Object { ([string]$_ -replace '\\', '/').TrimEnd('/') } | Where-Object { $_ })) {
+                if (@($changed | Where-Object { $_ -eq $w -or $_.StartsWith("$w/") }).Count) { $null = $touched.Add([string]$row.id); break }
+            }
+        }
+        $lines = @($lines | Where-Object { -not ($_ -match '^(?:PASS|FAIL) class ') -and -not ($_ -match '^(?:PASS|FAIL|VALID|ACCEPTED|NO-CHECK) (\S+)' -and $touched.Contains($Matches[1])) })
+        $lines[0] = $lines[0] -replace " head $([regex]::Escape($oldHead)) ", " head $head "
+        [Console]::WriteLine("IMPACT-MOVED $Group head $oldHead -> $head files $($changed.Count) rows re-run $($touched.Count)$(if ($touched.Count) { ': ' + (@($touched | Sort-Object) -join ',') })")
+    }
+    $lines = @($lines | Where-Object { $_ -notlike 'SUMMARY *' })
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^FAIL class (\S+) ') { $lines[$i] = (Invoke-ClassCheck $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
+        elseif ($lines[$i] -match '^FAIL (\S+) exit ' -and $retiredIds.Contains($Matches[1])) { $lines[$i] = "RETIRED $($Matches[1]) skipped: the row was retired and never landed"; [Console]::WriteLine($lines[$i]) }
+        elseif ($lines[$i] -match '^FAIL (\S+) exit ') { $lines[$i] = (Invoke-RowOrValidate $Matches[1]) + ' (retry)'; [Console]::WriteLine($lines[$i]) }
+    }
+    $rowCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL|VALID|ACCEPTED) (?!class )\S+ exit ' }).Count
+    $classCount = @($lines | Where-Object { $_ -match '^(PASS|FAIL) class ' }).Count
+    $passCount = @($lines | Where-Object { $_ -like 'PASS *' -or $_ -like 'VALID *' -or $_ -like 'ACCEPTED *' }).Count
+    $failCount = @($lines | Where-Object { $_ -like 'FAIL *' }).Count
+    $sum = "SUMMARY $Group rows $rowCount classes $classCount pass $passCount fail $failCount ended $(& $utc)"
+    Set-Content -LiteralPath $logPath -Value (@($lines) + $sum)
+    [Console]::WriteLine($sum)
+    Add-Decision $P $Session "IMPACT-RETEST $Group retry at head ${head}: pass $passCount fail $failCount"
+    if ($failCount) { exit 1 }
+    exit 0
+}
+Set-Content -LiteralPath $logPath -Value "IMPACT-RETEST $Group head $head dirty-files $dirtyCount started $(& $utc)"
+# <G>.impact.tree names the -Tree a whole run used, so Invoke-Watchdog.ps1 keeps it for -Resume and -Retry until the
+# group closes (kit item IN-20261207164005-a5a1); a run on the main tree removes a record an earlier run left.
+$treeRecord = Join-Path $Repo ".streams\logs\$Group.impact.tree"
+if ($Tree -ne $Repo) { Set-Content -LiteralPath $treeRecord -Value $Tree }
+elseif (Test-Path -LiteralPath $treeRecord) { Remove-Item -LiteralPath $treeRecord -Force }
+[Console]::WriteLine("IMPACT-RETEST $Group head $head rows $($landed.Count) classes $($Classes.Count)")
+$passCount = 0; $failCount = 0; $rowCount = 0
+$laneLines = Invoke-LaneRows @($landed | Where-Object { $script:docRows.ContainsKey([string]$_.id) -or (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($_.id).ps1")) } | ForEach-Object { [string]$_.id })
 foreach ($row in $landed) {
     if (-not $script:docRows.ContainsKey([string]$row.id) -and -not (Test-Path -LiteralPath (Join-Path $Repo ".streams\checks\$($row.id).ps1"))) { Write-ImpactLine "NO-CHECK $($row.id)"; continue }
     $rowCount++

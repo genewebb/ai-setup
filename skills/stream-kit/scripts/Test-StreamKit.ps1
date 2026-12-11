@@ -2202,6 +2202,14 @@ sys.exit(0 if ok else 1)
         $bt2Red = Get-Content -Raw (Join-Path $bt2 '.streams\suites\batch-red.json') -ErrorAction SilentlyContinue | ConvertFrom-Json -AsHashtable
         $bt2Out2 = @(& "$S\Integrate-Patch.ps1" -Repo $bt2 -Session integ-bt2repo)
         Case 'BATCH: the row that turned a batch red is recorded and drains singly next, no second BATCH-RED' ($bt2Red -and $bt2Red.ContainsKey('B1.R2') -and -not @($bt2Out2 | Where-Object { $_ -like 'BATCH-RED*' -or $_ -like 'TIMING batch-*' }).Count) (($bt2Out2 -join ' | ') + ' :: ' + ($bt2Red | ConvertTo-Json -Compress))
+        # A red grader that rewrites a batch file makes git apply -R refuse: the batch is restored from its pre-batch
+        # snapshot instead of throwing, so main holds none of the batch and the first row still drains singly.
+        $bt9 = New-BatchRepo 'bt9repo' @('a.txt', 'b.txt', 'c.txt')
+        Set-Content -Encoding utf8 (Join-Path $bt9 '.streams\graders\B1.R2.ps1') "param([string]`$Root)`nAdd-Content (Join-Path `$Root 'a.txt') 'scribble'`n'FAIL C1: red and rewrites a.txt'; exit 1"
+        $bt9Out = @(& "$S\Integrate-Patch.ps1" -Repo $bt9 -Session integ-bt9repo 2>&1 | ForEach-Object { "$_" })
+        $bt9States = @('B1.R1', 'B1.R2', 'B1.R3' | ForEach-Object { (T $bt9 $_).state })
+        $bt9Clean = -not @(git -C $bt9 status --porcelain -- a.txt b.txt c.txt).Count -and -not @(Get-ChildItem (Join-Path $bt9 '.streams\patches') -Directory -Filter '*.prebatch' -ErrorAction SilentlyContinue).Count
+        Case 'BATCH: a reverse git refuses is restored from the pre-batch snapshot, no throw, first row drains singly' (@($bt9Out | Where-Object { $_ -like 'BATCH-UNDO * RESTORED*' }).Count -eq 1 -and @($bt9Out | Where-Object { $_ -like 'BATCH-RED B1.R1,B1.R2,B1.R3 (red: B1.R2)*' }).Count -eq 1 -and @($bt9Out | Where-Object { $_ -like 'COMMITTED B1.R1 *' }).Count -eq 1 -and ($bt9States -join ',') -eq 'integrated,built,built' -and $bt9Clean) ($bt9Out -join ' | ')
         # -Task with a comma list drains those rows as a batch and leaves the others built.
         $bt4 = New-BatchRepo 'bt4repo' @('a.txt', 'b.txt', 'c.txt')
         $bt4Out = @(& "$S\Integrate-Patch.ps1" -Repo $bt4 -Session integ-bt4repo -Task 'B1.R1, B1.R3')
@@ -2568,7 +2576,28 @@ Add-NightlyYieldNotice `$P ([datetime]'2026-10-22T08:00:00')
     $null = @(& pwsh -NoProfile -File "$S\Invoke-ImpactRetest.ps1" -Repo $irRepo -Group L1 -Lanes 2 2>&1)
     $irPwRoot = (Get-Content -Raw -LiteralPath "$irRoots\T002.txt" -ErrorAction SilentlyContinue)
     $irFreeRoot = (Get-Content -Raw -LiteralPath "$irRoots\T001.txt" -ErrorAction SilentlyContinue)
-    Case 'impact retest -Lanes 2 keeps a playwright / Tests.E2E check in lane 1 (the -Tree), other rows in a lane tree' ([IO.Path]::GetFullPath([string]$irPwRoot).TrimEnd('\') -eq [IO.Path]::GetFullPath($irRepo).TrimEnd('\') -and [string]$irFreeRoot -and [IO.Path]::GetFullPath([string]$irFreeRoot).TrimEnd('\') -ne [IO.Path]::GetFullPath($irRepo).TrimEnd('\')) "playwright row root '$irPwRoot' free row root '$irFreeRoot' repo '$irRepo'"    # A failing check that keeps one line per test and deletes its trx under the temp folder still leaves the trx and
+    Case 'impact retest -Lanes 2 keeps a playwright / Tests.E2E check in lane 1 (the -Tree), other rows in a lane tree' ([IO.Path]::GetFullPath([string]$irPwRoot).TrimEnd('\') -eq [IO.Path]::GetFullPath($irRepo).TrimEnd('\') -and [string]$irFreeRoot -and [IO.Path]::GetFullPath([string]$irFreeRoot).TrimEnd('\') -ne [IO.Path]::GetFullPath($irRepo).TrimEnd('\')) "playwright row root '$irPwRoot' free row root '$irFreeRoot' repo '$irRepo'"
+    # -Resume -Lanes 2 runs the rows left in lanes too, as a whole run does (kit item IN-20261211155755-4ebd).
+    Remove-Item -LiteralPath "$irRoots\T001.txt", "$irRoots\T002.txt" -Force -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllText((Join-Path $irRepo '.streams\logs\L1.impact.txt'), "IMPACT-RETEST L1 head $((git -C $irRepo rev-parse HEAD).Trim()) dirty-files 1 started 2026-12-11T00:00:00Z`n")
+    $irResOut = @(& pwsh -NoProfile -File "$S\Invoke-ImpactRetest.ps1" -Repo $irRepo -Group L1 -Resume -Lanes 2 2>&1 | ForEach-Object { [string]$_ })
+    $irResFree = (Get-Content -Raw -LiteralPath "$irRoots\T001.txt" -ErrorAction SilentlyContinue)
+    $irResLog = @(Get-Content (Join-Path $irRepo '.streams\logs\L1.impact.txt') -ErrorAction SilentlyContinue)
+    Case 'impact retest -Resume -Lanes 2 runs the rows left in lanes, lines in id order' ([string]$irResFree -and [IO.Path]::GetFullPath([string]$irResFree).TrimEnd('\') -ne [IO.Path]::GetFullPath($irRepo).TrimEnd('\') -and (@($irResLog | Where-Object { $_ -match '^PASS ' } | ForEach-Object { ($_ -split ' ')[1] }) -join ',') -eq 'L1.T001,L1.T002' -and ($irResLog -join ' ') -match 'SUMMARY L1 rows 2 classes 0 pass 2 fail 0' -and @(git -C $irRepo worktree list).Count -eq 1) ("free row root '$irResFree' / " + ($irResLog -join ' | ') + ' / ' + (($irResOut | Select-Object -Last 3) -join ' | '))
+    # -Resume on a moved HEAD re-runs only the rows whose write set the new commits touch and keeps the other lines,
+    # under a header that takes the new head (kit item IN-20261211155755-4ebd: main moved under an 11-hour retest).
+    Remove-Item -LiteralPath "$irRoots\T001.txt", "$irRoots\T002.txt" -Force -ErrorAction SilentlyContinue
+    $irOldHead = (git -C $irRepo rev-parse HEAD).Trim()
+    [IO.File]::WriteAllText((Join-Path $irRepo '.streams\logs\L1.impact.txt'), "IMPACT-RETEST L1 head $irOldHead dirty-files 1 started 2026-12-11T00:00:00Z`nPASS L1.T001 exit 0 1s`nPASS L1.T002 exit 0 1s`nPASS class Old.Class exit 0 1s`n")
+    New-Item -ItemType Directory -Path (Join-Path $irRepo 'src') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $irRepo 'src\f2.cs'), 'moved')
+    git -C $irRepo add src/f2.cs; git -C $irRepo -c user.email=t@t -c user.name=t commit -q -m moved
+    $irNewHead = (git -C $irRepo rev-parse HEAD).Trim()
+    $irMvOut = @(& pwsh -NoProfile -File "$S\Invoke-ImpactRetest.ps1" -Repo $irRepo -Group L1 -Resume 2>&1 | ForEach-Object { [string]$_ })
+    $irMvLog = @(Get-Content (Join-Path $irRepo '.streams\logs\L1.impact.txt') -ErrorAction SilentlyContinue)
+    $irMvOk = $irMvLog.Count -and $irMvLog[0] -eq "IMPACT-RETEST L1 head $irNewHead dirty-files 1 started 2026-12-11T00:00:00Z" -and -not (Test-Path -LiteralPath "$irRoots\T001.txt") -and (Test-Path -LiteralPath "$irRoots\T002.txt") -and ($irMvLog -contains 'PASS L1.T001 exit 0 1s') -and -not ($irMvLog -match '^PASS class Old\.Class') -and ($irMvLog -join ' ') -match 'SUMMARY L1 rows 2 classes 0 pass 2 fail 0' -and ($irMvOut -join ' ') -match 'IMPACT-MOVED L1 .* rows re-run 1: L1\.T002'
+    Case 'impact retest -Resume on a moved HEAD re-runs only the rows the new commits touch and takes the new head' $irMvOk (($irMvLog -join ' | ') + ' / ' + (($irMvOut | Select-Object -Last 3) -join ' | '))
+    # A failing check that keeps one line per test and deletes its trx under the temp folder still leaves the trx and
     # its whole output under .streams\logs\<G>.impact\<row>\<stamp>\; a passing row leaves nothing (kit item
     # IN-20261206130639-6689).
     [IO.File]::WriteAllText((Join-Path $irRepo '.streams\checks\L1.T001.ps1'), @'
@@ -2606,6 +2635,16 @@ exit 1
     # under TEMP holds no "T1"/"T2" tag passes under the retest too (kit item IN-20261206212949-b58a).
     $evTempRel = if ($evTemp -match '\\impact\\(.+)$') { $Matches[1] } else { '' }
     Case 'impact retest child TEMP below the scratch root holds no row id and no T<digit> time stamp' ($evTempRel -and $evTempRel -cnotmatch 'T[0-9]' -and $evTempRel -notmatch 'L1\.T00') "rel '$evTempRel' temp '$evTemp'"
+    # A main-tree retest warns while an Integrate-Patch drain or a main grade holds the tree, since the checks build it
+    # under a landing patch; with both locks free it prints no warning (kit item IN-20261211161931-dcae).
+    $ilDrain = [IO.FileStream]::new((Join-Path $irRepo '.streams\integrate-patch.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+    [IO.File]::WriteAllText((Join-Path $irRepo '.streams\main-grader.lock'), "L1.T009 main pid 1 at $((Get-Date).ToUniversalTime().AddMinutes(-3).ToString('yyyy-MM-ddTHH:mm:ssZ'))")
+    try { $ilOut = @(& pwsh -NoProfile -File "$S\Invoke-ImpactRetest.ps1" -Repo $irRepo -Group L1 2>&1 | ForEach-Object { [string]$_ }) } finally { $ilDrain.Dispose() }
+    Remove-Item -LiteralPath (Join-Path $irRepo '.streams\main-grader.lock') -Force
+    $ilFreeOut = @(& pwsh -NoProfile -File "$S\Invoke-ImpactRetest.ps1" -Repo $irRepo -Group L1 2>&1 | ForEach-Object { [string]$_ })
+    $ilWarn = @($ilOut | Where-Object { $_ -like 'WARN IMPACT-LANDING *' })
+    $ilLogWarn = @(Get-Content (Join-Path $irRepo '.streams\logs\L1.impact.txt') | Where-Object { $_ -like 'WARN*' })
+    Case 'impact retest on the main tree warns while a drain or a main grade holds it, and not when both are free' ($ilWarn.Count -eq 2 -and ($ilWarn -join ' ') -match 'integrate-patch\.lock' -and ($ilWarn -join ' ') -match "held by 'L1\.T009 main pid 1 at \S+' for 3 min" -and -not @($ilFreeOut | Where-Object { $_ -like 'WARN IMPACT-LANDING*' }).Count -and -not $ilLogWarn.Count) (($ilWarn -join ' | ') + ' / free: ' + (($ilFreeOut | Select-Object -First 2) -join ' | '))
     Remove-Item -LiteralPath (Join-Path $irRepo 'Fake.sln') -Force    # Get-Task on a board of thousands of rows: a dependency walk calls it once per edge, so a board scan per call made
     # Get-StreamStatus take 4-7 min on 2,900 rows. The lookup must stay right after a row is replaced in place, a row is
     # added, and for a missing or duplicate id.

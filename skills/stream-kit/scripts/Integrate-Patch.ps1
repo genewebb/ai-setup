@@ -76,7 +76,7 @@ try {
 # break), and the catch at the end reverses an applied patch on ANY throw.
 $prevTasksWait = $env:STREAM_TASKS_LOCK_WAIT_SECONDS
 if (-not $prevTasksWait) { $env:STREAM_TASKS_LOCK_WAIT_SECONDS = '90' }
-$script:appliedPatch = $null; $script:appliedTask = $null; $script:intentPaths = @()
+$script:appliedPatch = $null; $script:appliedTask = $null; $script:intentPaths = @(); $script:preBatchDir = $null; $script:preBatchPatch = $null
 # The lock must be this session's before anything touches the main tree: a watchdog can break it under a long grader
 # run, and a second integrator on one tree is the failure this guards (kit item IN-20260929001947-2b20).
 $lockState = Assert-IntegratorLock $P $Session
@@ -115,6 +115,48 @@ function Get-HoldState([string] $Id) {
 }
 function Get-PatchPaths([string] $PatchPath) {
     @(Get-Content -LiteralPath $PatchPath | ForEach-Object { if ($_ -match '^diff --git a/(.+) b/(.+)$') { $Matches[1]; $Matches[2] } } | Sort-Object -Unique)
+}
+# A batch reverse can meet files a grader or another session rewrote on main while the batch graded, so git apply -R
+# refuses (kit item IN-20261211163956-2360). The pre-batch snapshot holds every patch path main had before the apply;
+# a path absent from it was created by the batch. Returns REVERSED, RESTORED <n> aside <dir>, or FAILED <why>; never throws.
+function Save-PreBatchSnapshot([string] $PatchPath, [string] $SnapDir) {
+    if (Test-Path -LiteralPath $SnapDir) { Remove-Item -LiteralPath $SnapDir -Recurse -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Path $SnapDir -Force | Out-Null
+    foreach ($rel in (Get-PatchPaths $PatchPath)) {
+        $src = Join-Path $Repo $rel
+        if (Test-Path -LiteralPath $src -PathType Leaf) {
+            $dst = Join-Path $SnapDir $rel
+            New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
+            Copy-Item -LiteralPath $src -Destination $dst -Force
+        }
+    }
+}
+function Undo-BatchApply([string] $PatchPath, [string] $SnapDir) {
+    try { [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $PatchPath)); return 'REVERSED' } catch { $why = ("$_" -split "`n")[0].Trim() }
+    if (-not $SnapDir -or -not (Test-Path -LiteralPath $SnapDir -PathType Container)) { return "FAILED no pre-batch snapshot ($why)" }
+    try {
+        $aside = "$SnapDir.aside"
+        $n = 0
+        foreach ($rel in (Get-PatchPaths $PatchPath)) {
+            $cur = Join-Path $Repo $rel; $snap = Join-Path $SnapDir $rel
+            if (Test-Path -LiteralPath $cur -PathType Leaf) {
+                $keep = Join-Path $aside $rel
+                New-Item -ItemType Directory -Path (Split-Path $keep) -Force | Out-Null
+                Copy-Item -LiteralPath $cur -Destination $keep -Force
+            }
+            if (Test-Path -LiteralPath $snap -PathType Leaf) {
+                New-Item -ItemType Directory -Path (Split-Path $cur) -Force | Out-Null
+                Copy-Item -LiteralPath $snap -Destination $cur -Force
+            } else {
+                if (Test-Path -LiteralPath $cur) { Remove-Item -LiteralPath $cur -Force }
+                & git -C $Repo rm --cached -q --ignore-unmatch -- $rel 2>&1 | Out-Null
+            }
+            $n++
+        }
+        & git -C $Repo update-index -q --refresh 2>&1 | Out-Null
+        Add-Decision $P $Session "reverse of $(Split-Path $PatchPath -Leaf) refused ($why); $n path(s) restored from the pre-batch snapshot, main's copies kept in $aside"
+        return "RESTORED $n aside $aside"
+    } catch { return "FAILED restore from snapshot: $((("$_" -split "`n")[0]).Trim()) (reverse: $why)" }
 }
 # CENSUS FLUSH (kit item IN-20261206192015-6839): census-held rows sit applied and uncommitted on main. One census run
 # judges them all against a baseline taken with them reversed out. Green commits each held row on its own paths; red
@@ -371,7 +413,13 @@ if ($batchMax -gt 1) {
     $bRedFile = Join-Path $P.Root 'suites\batch-red.json'
     $bRedMap = @{}
     try { if (Test-Path -LiteralPath $bRedFile) { $bRedJson = Get-Content -Raw -LiteralPath $bRedFile | ConvertFrom-Json; foreach ($bRedProp in $bRedJson.PSObject.Properties) { $bRedMap[$bRedProp.Name] = [string]$bRedProp.Value } } } catch { $bRedMap = @{} }
+    # A row whose dependency is integrated but not committed (census-held, co-land held, commit failed) never batches:
+    # a batch commits without the census flush, so HEAD would hold the dependent without its dependency and not build
+    # (kit item IN-20261211173712-7395). It drains singly, where the census flush commits the held rows first.
+    $bHeldIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($bh in @(Read-UncommittedRows)) { if ($bh -and [string]$bh.id) { [void]$bHeldIds.Add([string]$bh.id) } }
     foreach ($c in @($ready | Where-Object { $_.kind -in @('code', 'docs', 'mockup') -and -not (Get-Field $_ 'artifacts', 'coLandWith') -and -not (Test-InPlaceWriteSet $_.writeSet) -and (Test-DepsAt $doc $_ @('integrated', 'done')) })) {
+        if (@(@(Get-Field $c 'dependsOn') | Where-Object { $_ -and $bHeldIds.Contains([string]$_) }).Count) { if (-not $bRows.Count) { break } else { continue } }
         if ($bRows.Count -ge $batchMax) { break }
         $ok = $false
         $cp = [string](Get-Field $c 'artifacts', 'patch'); if ($cp -and -not [IO.Path]::IsPathRooted($cp)) { $cp = Join-Path $Repo $cp }
@@ -439,6 +487,8 @@ if ($batchMax -gt 1) {
             }
         }
         Write-StepTime $bId 'baseline-census'
+        $script:preBatchDir = Join-Path $P.Patches "$bId.prebatch"; $script:preBatchPatch = $combined
+        Save-PreBatchSnapshot $combined $script:preBatchDir
         [void](Invoke-Git $Repo @('apply', '--binary', '--whitespace=nowarn', $combined))
         $script:appliedPatch = $combined; $script:appliedTask = $t.id
         $bNew = @(Get-Content -LiteralPath $combined | ForEach-Object -Begin { $cur = $null } -Process {
@@ -576,19 +626,21 @@ if ($batchMax -gt 1) {
         }
         if (-not (Test-IntegratorLock $P $Session)) {
             $revLock = Enter-MainTreeLock $P "integrate $bId reverse" 600
-            [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $combined))
+            $undo = Undo-BatchApply $combined $script:preBatchDir
             $script:appliedPatch = $null
             if ($revLock) { $revLock.Dispose() }
             & git -C $Repo update-index -q --refresh 2>&1 | Out-Null
+            if ($undo -ne 'REVERSED') { "BATCH-UNDO $bId $undo" }
             Add-Decision $P $Session "integrator lock lost to $(Get-IntegratorLockHolder $P) while batch $($bIds -join ',') graded on main; batch reversed, rows left built"
             "LOCK-LOST $($bIds -join ',') (batch reversed, still built)"; exit 5
         }
         if ($redId) {
             $revLock = Enter-MainTreeLock $P "integrate $bId reverse" 600
-            [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $combined))
+            $undo = Undo-BatchApply $combined $script:preBatchDir
             $script:appliedPatch = $null
             if ($revLock) { $revLock.Dispose() }
             & git -C $Repo update-index -q --refresh 2>&1 | Out-Null
+            if ($undo -ne 'REVERSED') { "BATCH-UNDO $bId $undo" }
             $gone = @($script:intentPaths | Where-Object { $_ -and -not (Test-Path -LiteralPath (Join-Path $Repo $_)) })
             if ($gone.Count) { & git -C $Repo rm --cached -q --ignore-unmatch -- @gone 2>&1 | Out-Null }
             $script:intentPaths = @()
@@ -1098,7 +1150,11 @@ if ($gcode -eq 0) {
     if (-not $script:appliedPatch) { throw }
     $err = ("$_" -split "`n")[0].Trim()
     $revLock = Enter-MainTreeLock $P "integrate $($script:appliedTask) reverse" 600
-    try { [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $script:appliedPatch)) } finally { if ($revLock) { $revLock.Dispose() } }
+    if ($script:preBatchDir -and $script:appliedPatch -eq $script:preBatchPatch) {
+        try { $undo = Undo-BatchApply $script:appliedPatch $script:preBatchDir; if ($undo -ne 'REVERSED') { "BATCH-UNDO $(Split-Path $script:appliedPatch -LeafBase) $undo" } } finally { if ($revLock) { $revLock.Dispose() } }
+    } else {
+        try { [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $script:appliedPatch)) } finally { if ($revLock) { $revLock.Dispose() } }
+    }
     & git -C $Repo update-index -q --refresh 2>&1 | Out-Null
     Add-Decision $P $Session "integrate $($script:appliedTask): a step after the apply threw, patch reversed, row left built: $err"
     try { & $update -Repo $Repo -Task $script:appliedTask -Role integrate -Session $Session -Note "integrate: a step after the apply threw, patch reversed, task stays built for retry: $err" | Out-Null } catch { }
@@ -1107,6 +1163,7 @@ if ($gcode -eq 0) {
     Remove-Item -LiteralPath (Join-Path $P.Root 'main-pending.json') -Force -ErrorAction SilentlyContinue
     $gone = @($script:intentPaths | Where-Object { $_ -and -not (Test-Path -LiteralPath (Join-Path $Repo $_)) })
     if ($gone.Count) { & git -C $Repo rm --cached -q --ignore-unmatch -- @gone 2>&1 | Out-Null }
+    if ($script:preBatchDir) { Remove-Item -LiteralPath $script:preBatchDir -Recurse -Force -ErrorAction SilentlyContinue }
     $script:drainLock.Dispose()
     if (-not $prevTasksWait) { Remove-Item Env:\STREAM_TASKS_LOCK_WAIT_SECONDS -ErrorAction SilentlyContinue }
 }

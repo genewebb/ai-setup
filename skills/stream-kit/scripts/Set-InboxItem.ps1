@@ -94,7 +94,14 @@ $item = $null
         }
         { $_ -in 'done', 'declined' } {
             # The session that parked an item (held) may still close it before its condition is met.
-            if ($it.status -ne 'taken' -and -not ($it.status -eq 'held' -and $it.statusBy -eq $By)) { $script:result = "NOT-HELD $Id is $($it.status) by $($it.statusBy), not taken by $By"; return }
+            # Another session may close a HELD item only with -Steal, and only once its holder is dead: the held line is
+            # past the role's limit and the holder wrote nothing to the board inside it. A dead build unit's hold otherwise
+            # had no way out (kit item IN-20261211205231-de11).
+            $deadHeld = $it.status -eq 'held' -and $it.statusBy -ne $By -and (Get-InboxAgeMinutes $it) -ge $script:InboxLimitMinutes[$Skill] -and -not (Test-InboxHolderOnBoard $P $it.statusBy $script:InboxLimitMinutes[$Skill])
+            if ($it.status -eq 'held' -and $it.statusBy -ne $By -and -not $deadHeld) {
+                $script:result = if ($Steal) { "HELD $Id is held by $($it.statusBy) $(Get-InboxAgeMinutes $it)m ago and that session is live or inside the ${Skill} limit: a live holder's item is never stolen" } else { "NOT-HELD $Id is held by $($it.statusBy), not by $($By): pass -Steal to close a dead session's hold" }; return
+            }
+            if ($it.status -ne 'taken' -and -not ($it.status -eq 'held' -and ($it.statusBy -eq $By -or $deadHeld))) { $script:result = "NOT-HELD $Id is $($it.status) by $($it.statusBy), not taken by $By"; return }
             # A stale hold is no hold, but taking it over is now DELIBERATE: another session closes it only with -Steal,
             # and the line says so. Without the stale path at all a dead session's items never drain (kit item
             # IN-20260929001050-1c36); without the flag a live holder's outcome can be written by anyone
@@ -103,7 +110,7 @@ $item = $null
                 if (-not $Steal) {
                     $script:result = "NOT-HELD $Id is taken by $($it.statusBy) $(Get-InboxAgeMinutes $it)m ago, not by $($By): pass -Steal to close another session's hold, and only once it is past the role's limit"; return
                 }
-                if (-not (Test-InboxOpen $it $Skill)) {
+                if ($it.status -eq 'taken' -and -not (Test-InboxOpen $it $Skill)) {
                     $script:result = "HELD $Id is taken by $($it.statusBy) $(Get-InboxAgeMinutes $it)m ago, inside the ${Skill} limit: a live holder's item is never stolen"; return
                 }
             }
