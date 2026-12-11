@@ -47,6 +47,27 @@ page is the working list; where the two differ, the standard governs.
     rule names the carrier and the precision of the sink (decimal to the target attribute's scale, not "a
     number"), and says whether an over-precise input is rounded or refused.
 
+## Against the session, the protocol and the model
+
+These four checks are not in the standard yet. They come from the review of FEAT-AI-AGENTS-001 on 2026-12-11,
+which found each gap more than once in one file.
+
+11. **Every precondition the requirement adds is chosen in the fixture.** When a requirement makes a behavior wait
+    on a choice (a target, a profile, a sign-in, a setting), every criterion that exercises the behavior chooses
+    it in `given`, or says it is absent on purpose. A shared fixture that leaves the choice out makes every such
+    criterion fail before it reaches the rule it tests.
+12. **Count calls by what the protocol sends.** A criterion that counts calls a stub records ("exactly one call",
+    "no third call") names the calls it counts, or excludes the protocol's own traffic. Over MCP these are
+    `initialize` and `tools/list`; over HTTP they include retries and health probes. "The stub recorded no call"
+    is false when the client lists tools first.
+13. **A rule about model output has a check.** When the requirement says what an answer contains (a list, a
+    comparison, a report, "no data"), either the platform checks it after the model answers, and a criterion feeds a
+    scripted answer that breaks it, or the requirement says that the model's instructions carry it and an eval case
+    scores it. A rule that only a well-behaved model meets cannot fail a test.
+14. **No rule lives only in a term.** A term defines a word. A refusal, a limit, a default or an override written
+    in a term and in no requirement has no criterion and no owner. Move it into the requirement that uses the
+    term, and leave the term with the definition.
+
 ## What made criteria easy to implement (keep doing)
 
 - A counterexample with disposition CAUGHT maps one-to-one onto a test; write the case so the test is obvious.
