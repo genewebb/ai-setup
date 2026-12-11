@@ -646,7 +646,9 @@ function Invoke-StatusTick([string] $Session) {
     }
     $script:ticks++
     $script:tickWaitSeconds = Get-TickWait $sw.Elapsed.TotalSeconds
-    Write-TickLog "$(Get-TabNow) STATUS-TICK $Session $([int]$sw.Elapsed.TotalSeconds)s | $wdLine | $inboxLine | page: $(Get-TickNote $pg) | cost: $(Get-TickNote $cp) | priority: $(Get-TickNote $pr) | archive: $archiveNote | activation: $(if ($actNotes.Count) { $actNotes -join '; ' } else { 'none needed' }) | freshness: $(if ($freshNotes.Count) { $freshNotes -join '; ' } else { 'clean' }) | nightly: $nightlyNote | inbox wake: $(if ($wokenLine) { $wokenLine -replace '^WAKE-DONE ', 'woken ' } else { Get-TickNote $wk }) | next tick at $(Get-TabAt $script:tickWaitSeconds) ($($script:tickWaitSeconds) s: the $IntervalSeconds s interval counts from the tick's start)"
+    # Seconds per step, so a slow tick names its slow step.
+    $stepSecs = (@($steps | ForEach-Object { "$($_.Script -replace '\.ps1$', '') $($_.Seconds)s" }) -join ', ')
+    Write-TickLog "$(Get-TabNow) STATUS-TICK $Session $([int]$sw.Elapsed.TotalSeconds)s | $wdLine | $inboxLine | page: $(Get-TickNote $pg) | cost: $(Get-TickNote $cp) | priority: $(Get-TickNote $pr) | archive: $archiveNote | activation: $(if ($actNotes.Count) { $actNotes -join '; ' } else { 'none needed' }) | freshness: $(if ($freshNotes.Count) { $freshNotes -join '; ' } else { 'clean' }) | nightly: $nightlyNote | inbox wake: $(if ($wokenLine) { $wokenLine -replace '^WAKE-DONE ', 'woken ' } else { Get-TickNote $wk }) | steps: $stepSecs | next tick at $(Get-TabAt $script:tickWaitSeconds) ($($script:tickWaitSeconds) s: the $IntervalSeconds s interval counts from the tick's start)"
     $state.lastTick = Get-Now; $state.ticks = $script:ticks
     $state.status = "ticked $(Format-LocalStamp); next tick in $($script:tickWaitSeconds) s$(if ($openItems.Count) { "; $($openItems.Count) open inbox item(s): launching a unit" })"
     Write-RunnerState $state

@@ -204,85 +204,164 @@ if ($sb.Length) { [IO.File]::AppendAllText($ledgerPath, $sb.ToString()) }
 $cursor['ledgerBytes'] = if (Test-Path $ledgerPath) { (Get-Item $ledgerPath).Length } else { 0 }
 Write-AtomicText $cursorPath ($cursor | ConvertTo-Json -Depth 5)
 
+# ---- summary state ----
+# The sums behind summary.json are kept in .streams\cost\summary-state.json with the ledger length they cover, so a run
+# folds in only the rows appended since the last one. Re-reading the whole ledger every run took about 10 min at 968k
+# rows (355 MB, measured 2026-12-11) and held the status tick 15 min. The state is rebuilt from the whole ledger only
+# when it is missing, from another version, or the ledger bytes just before its length no longer match its tail.
+$statePath = Join-Path $costDir 'summary-state.json'
+$roles24 = @('plan', 'integrate', 'kit', 'coordinator')
+$acc = { param($d, $k, $v, [bool] $neg) if (-not $d.Contains($k)) { $d[$k] = 0.0 }; $x = [math]::Round([double]$d[$k] + $v, 4); if ($neg -and [math]::Abs($x) -lt 0.00005) { $d.Remove($k) } else { $d[$k] = $x } }
+function New-SumState {
+    [ordered]@{ version = 1; ledgerBytes = 0; tail = ''; total = 0.0; unattributed = 0.0; unpriced = 0; rows = 0
+        byRole = [ordered]@{}; byDay = [ordered]@{}; byGroup = [ordered]@{}; byTask = [ordered]@{}; byOutcome = [ordered]@{}; byModel = [ordered]@{}
+        byTaskRole = [ordered]@{}; recent = [Collections.Generic.List[object]]::new(); pendingSids = [ordered]@{}; pendingModels = [ordered]@{} }
+}
+# Hex of the last 64 bytes before $Length: a ledger rewritten or cut since the state was saved no longer matches it.
+function Get-LedgerTail([long] $Length) {
+    if ($Length -le 0 -or -not (Test-Path $ledgerPath)) { return '' }
+    $n = [int][math]::Min(64, $Length)
+    $fs = [IO.File]::Open($ledgerPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { $fs.Position = $Length - $n; $b = [byte[]]::new($n); $fs.ReadExactly($b, 0, $n); [Convert]::ToHexString($b) } finally { $fs.Dispose() }
+}
+# Adds ($Sign 1) or takes back ($Sign -1) one row's spend; a bucket taken back to 0 is removed, as a rebuild would.
+function Add-SumRow($St, $O, [int] $Sign) {
+    $St.rows += $Sign
+    if ($null -eq $O['usd']) { $St.unpriced += $Sign; return }
+    $v = $Sign * [double]$O['usd']; $neg = $Sign -lt 0
+    $St.total = [math]::Round([double]$St.total + $v, 4)
+    if ($O['role'] -eq 'unattributed') { $St.unattributed = [math]::Round([double]$St.unattributed + $v, 4) }
+    $day = [string]$O['at']; if ($day.Length -ge 10) { $day = $day.Substring(0, 10) }
+    & $acc $St.byRole ([string]$O['role']) $v $neg
+    & $acc $St.byDay $day $v $neg
+    & $acc $St.byGroup ([string]$O['group']) $v $neg
+    & $acc $St.byTask ([string]$O['task']) $v $neg
+    & $acc $St.byModel ([string]$O['model']) $v $neg
+    if ($O['unitOutcome']) { & $acc $St.byOutcome ([string]$O['unitOutcome']) $v $neg }
+    # Per task and role (Priority.html stage costs).
+    $tk = [string]$O['task']
+    if ($tk -and $tk -ne '-') {
+        if (-not $St.byTaskRole.Contains($tk)) { $St.byTaskRole[$tk] = [ordered]@{} }
+        & $acc $St.byTaskRole[$tk] ([string]$O['role']) $v $neg
+        if ($St.byTaskRole[$tk].Count -eq 0) { $St.byTaskRole.Remove($tk) }
+    }
+}
+# Rows of the last 24 h that feed byOutcome24h (runner outcomes: the idle-launch flag) and bySessionHour (spend per
+# long-session hour: the no-work flag; Build-CostPage.ps1 compares it with the hours the session wrote anything). Never
+# the status role, whose watchdog ticks write nothing by design (final review I8). Kept as [at, usd, outcome, session].
+function Add-Recent($St, $O) {
+    if ($null -eq $O['usd']) { return }
+    $rowAt = $null; try { $rowAt = & $utc ([string]$O['at']) } catch { return }
+    if (($now - $rowAt).TotalHours -gt 24) { return }
+    $oc = [string]$O['unitOutcome']; $ssn = [string]$O['streamSession']
+    if ($oc -or ($ssn -and $ssn -ne '-' -and [string]$O['role'] -in $roles24)) { $St.recent.Add(@([string]$O['at'], [double]$O['usd'], $oc, $ssn)) }
+}
+# A row still unattributed or unpriced: the next run looks its session or model up again, without reading the ledger.
+function Add-Pending($St, $O) {
+    if ([string]$O['streamSession'] -eq '-' -and $O['sessionId']) { $St.pendingSids[[string]$O['sessionId']] = 1 }
+    if ($null -eq $O['usd']) { $St.pendingModels[[string]$O['model']] = 1 }
+}
+function Add-LedgerRows($St, [long] $From) {
+    if (-not (Test-Path $ledgerPath)) { return }
+    $fs = [IO.File]::Open($ledgerPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+        $fs.Position = $From
+        $rd = [IO.StreamReader]::new($fs, [Text.UTF8Encoding]::new($false))
+        while ($null -ne ($l = $rd.ReadLine())) {
+            if (-not $l) { continue }
+            try { $o = $l | ConvertFrom-Json -AsHashtable -DateKind String } catch { continue }
+            Add-SumRow $St $o 1; Add-Recent $St $o; Add-Pending $St $o
+        }
+    } finally { $fs.Dispose() }
+}
+$ledgerLen = if (Test-Path $ledgerPath) { (Get-Item $ledgerPath).Length } else { 0 }
+$st = $null
+if (Test-Path $statePath) {
+    try {
+        $st = Get-Content -Raw $statePath | ConvertFrom-Json -AsHashtable -DateKind String
+        if ([int]$st['version'] -ne 1 -or [long]$st['ledgerBytes'] -gt $ledgerLen -or [string]$st['tail'] -ne (Get-LedgerTail ([long]$st['ledgerBytes']))) { $st = $null }
+    } catch { $st = $null }
+}
+if ($st) {
+    # Rows older than 24 h leave the recent window.
+    $keep = [Collections.Generic.List[object]]::new()
+    foreach ($e in @($st['recent'])) { try { if (($now - (& $utc ([string]$e[0]))).TotalHours -le 24) { $keep.Add(@($e)) } } catch { } }
+    $st['recent'] = $keep
+    Add-LedgerRows $st ([long]$st['ledgerBytes'])
+} else {
+    $st = New-SumState
+    Add-LedgerRows $st 0
+    $skipped.Add('SUMMARY-REBUILT from the whole ledger')
+}
+
 # ---- re-attribute and re-price ----
 # A row written unattributed (by a version that had no transcript lookup, or before its session file existed) is
 # attributed in place once its session resolves. A row written UNPRICED (usd null: its model had no row in prices.json
 # when it was read; on 2026-10-06 claude-opus-5 and claude-sonnet-5 were missing and 1,300 author rows summed to $0)
 # is priced in place once prices.json names its model; the token counts are on the row, so no transcript is re-read.
-# The ledger is rewritten only when a row changed, then the cursor records its new length.
-if (Test-Path $ledgerPath) {
-    $rb = [Text.StringBuilder]::new(); $changed = 0; $repriced = 0
-    foreach ($l in [IO.File]::ReadLines($ledgerPath)) {
-        if (-not $l) { continue }
-        $unattributed = $l.Contains('"streamSession":"-"'); $unpriced = $l.Contains('"usd":null')
-        if ($unattributed -or $unpriced) {
-            $o = $null; try { $o = $l | ConvertFrom-Json -AsHashtable -DateKind String } catch { }
-            $rowChanged = $false
-            if ($o -and $unattributed) {
-                $map = Get-SessionMap ([string]$o['sessionId'])
-                if ($map -and $map.streamSession) {
-                    $o['streamSession'] = $map.streamSession
-                    $o['role'] = if ($map.role) { $map.role } else { Get-RoleFromSession $map.streamSession }
-                    $at = try { & $utc ([string]$o['at']) } catch { [datetime]::MinValue }
-                    $ev = Get-TaskAt $map.streamSession $at
-                    $o['task'] = if ($ev) { $ev.task } else { '-' }; $o['group'] = if ($ev) { $ev.group } else { '-' }
-                    $rowChanged = $true
+# The ledger is read and rewritten only when a pending session or model now resolves; each changed row's spend moves
+# in the state, then the cursor and the state record the ledger's new length.
+$resolve = @{}; $models = @{}
+foreach ($sid in @($st['pendingSids'].Keys)) { $m = Get-SessionMap $sid; if ($m -and $m.streamSession) { $resolve[$sid] = $m } }
+foreach ($md in @($st['pendingModels'].Keys)) { if ($null -ne (ConvertTo-Usd $prices $md @{ in = 0; out = 0; cacheRead = 0; cacheWrite5m = 0; cacheWrite1h = 0 })) { $models[$md] = 1 } }
+if ($resolve.Count -or $models.Count) {
+    foreach ($sid in $resolve.Keys) { $st['pendingSids'].Remove($sid) }
+    foreach ($md in $models.Keys) { $st['pendingModels'].Remove($md) }
+    $tmp = "$ledgerPath.tmp"; $changed = 0; $repriced = 0
+    $w = [IO.StreamWriter]::new($tmp, $false, [Text.UTF8Encoding]::new($false))
+    try {
+        foreach ($l in [IO.File]::ReadLines($ledgerPath)) {
+            if (-not $l) { continue }
+            if ($l.Contains('"streamSession":"-"') -or $l.Contains('"usd":null')) {
+                $o = $null; try { $o = $l | ConvertFrom-Json -AsHashtable -DateKind String } catch { }
+                if ($o) {
+                    $old = @{}; foreach ($k in @($o.Keys)) { $old[$k] = $o[$k] }
+                    $rowChanged = $false
+                    $map = $resolve[[string]$o['sessionId']]
+                    if ([string]$o['streamSession'] -eq '-' -and $map) {
+                        $o['streamSession'] = $map.streamSession
+                        $o['role'] = if ($map.role) { $map.role } else { Get-RoleFromSession $map.streamSession }
+                        $at = try { & $utc ([string]$o['at']) } catch { [datetime]::MinValue }
+                        $ev = Get-TaskAt $map.streamSession $at
+                        $o['task'] = if ($ev) { $ev.task } else { '-' }; $o['group'] = if ($ev) { $ev.group } else { '-' }
+                        $rowChanged = $true
+                    }
+                    if ($null -eq $o['usd'] -and $models.Contains([string]$o['model'])) {
+                        $usd = ConvertTo-Usd $prices ([string]$o['model']) @{ in = $o['in']; out = $o['out']; cacheRead = $o['cacheRead']; cacheWrite5m = $o['cacheWrite5m']; cacheWrite1h = $o['cacheWrite1h'] }
+                        if ($null -ne $usd) { $o['usd'] = $usd; $repriced++; $rowChanged = $true }
+                    }
+                    if ($rowChanged) {
+                        Add-SumRow $st $old -1; Add-SumRow $st $o 1; Add-Recent $st $o; Add-Pending $st $o
+                        $l = $o | ConvertTo-Json -Compress; $changed++
+                    }
                 }
             }
-            if ($o -and $unpriced) {
-                $usd = ConvertTo-Usd $prices ([string]$o['model']) @{ in = $o['in']; out = $o['out']; cacheRead = $o['cacheRead']; cacheWrite5m = $o['cacheWrite5m']; cacheWrite1h = $o['cacheWrite1h'] }
-                if ($null -ne $usd) { $o['usd'] = $usd; $repriced++; $rowChanged = $true }
-            }
-            if ($rowChanged) { $l = $o | ConvertTo-Json -Compress; $changed++ }
+            $w.Write($l); $w.Write("`n")
         }
-        [void]$rb.Append($l).Append("`n")
-    }
+    } finally { $w.Dispose() }
     if ($changed) {
-        Write-AtomicText $ledgerPath $rb.ToString()
+        [IO.File]::Move($tmp, $ledgerPath, $true)
         $cursor['ledgerBytes'] = (Get-Item $ledgerPath).Length
-    }
-    # The lookups above may have added noSession entries even when no row changed.
-    Write-AtomicText $cursorPath ($cursor | ConvertTo-Json -Depth 5)
+    } else { Remove-Item -LiteralPath $tmp -Force }
     if ($changed - $repriced) { $skipped.Add("REATTRIBUTED $($changed - $repriced) rows") }
     if ($repriced) { $skipped.Add("REPRICED $repriced rows") }
 }
+# The lookups above may have added noSession entries even when no row changed.
+Write-AtomicText $cursorPath ($cursor | ConvertTo-Json -Depth 5)
+$st['ledgerBytes'] = if (Test-Path $ledgerPath) { (Get-Item $ledgerPath).Length } else { 0 }
+$st['tail'] = Get-LedgerTail ([long]$st['ledgerBytes'])
+Write-AtomicText $statePath ($st | ConvertTo-Json -Depth 6 -Compress)
 
-# ---- summary over the whole ledger ----
-$sum = [ordered]@{ at = Get-Now; pricesVersion = [string]$prices['version']; added = $added; addedUsd = [math]::Round($addedUsd, 4); total = 0.0; unattributed = 0.0; unpriced = 0
-    byRole = [ordered]@{}; byDay = [ordered]@{}; byGroup = [ordered]@{}; byTask = [ordered]@{}; byOutcome = [ordered]@{}; byModel = [ordered]@{}; rows = 0; skipped = @($skipped)
-    byTaskRole = [ordered]@{}; byOutcome24h = [ordered]@{}; bySessionHour = [ordered]@{} }
-$acc = { param($d, $k, $v) if (-not $d.Contains($k)) { $d[$k] = 0.0 }; $d[$k] = [math]::Round($d[$k] + $v, 4) }
-if (Test-Path $ledgerPath) {
-    foreach ($l in [IO.File]::ReadLines($ledgerPath)) {
-        if (-not $l) { continue }
-        try { $o = $l | ConvertFrom-Json -AsHashtable -DateKind String } catch { continue }
-        $sum.rows++
-        if ($null -eq $o['usd']) { $sum.unpriced++; continue }
-        $v = [double]$o['usd']
-        $sum.total = [math]::Round($sum.total + $v, 4)
-        if ($o['role'] -eq 'unattributed') { $sum.unattributed = [math]::Round($sum.unattributed + $v, 4) }
-        $day = [string]$o['at']; if ($day.Length -ge 10) { $day = $day.Substring(0, 10) }
-        & $acc $sum.byRole ([string]$o['role']) $v
-        & $acc $sum.byDay $day $v
-        & $acc $sum.byGroup ([string]$o['group']) $v
-        & $acc $sum.byTask ([string]$o['task']) $v
-        & $acc $sum.byModel ([string]$o['model']) $v
-        if ($o['unitOutcome']) { & $acc $sum.byOutcome ([string]$o['unitOutcome']) $v }
-        # Per task and role (Priority.html stage costs); runner outcomes in the last 24 h (the idle-launch flag);
-        # spend per long-session hour (the no-work flag: Build-CostPage.ps1 compares it with the hours the session
-        # wrote anything).
-        $tk = [string]$o['task']
-        if ($tk -and $tk -ne '-') { if (-not $sum.byTaskRole.Contains($tk)) { $sum.byTaskRole[$tk] = [ordered]@{} }; & $acc $sum.byTaskRole[$tk] ([string]$o['role']) $v }
-        $rowAt = $null; try { $rowAt = & $utc ([string]$o['at']) } catch { }
-        if ($o['unitOutcome'] -and $rowAt -and ($now - $rowAt).TotalHours -le 24) { & $acc $sum.byOutcome24h ([string]$o['unitOutcome']) $v }
-        $ssn = [string]$o['streamSession']
-        # The last 24 h only, so old hours never flag for ever; never the status role, whose watchdog ticks write
-        # nothing by design (final review I8).
-        if ($rowAt -and ($now - $rowAt).TotalHours -le 24 -and $ssn -and $ssn -ne '-' -and [string]$o['role'] -in @('plan', 'integrate', 'kit', 'coordinator') -and -not $o['unitOutcome']) {
-            if (-not $sum.bySessionHour.Contains($ssn)) { $sum.bySessionHour[$ssn] = [ordered]@{} }
-            & $acc $sum.bySessionHour[$ssn] ($rowAt.ToString('yyyy-MM-ddTHH')) $v
-        }
-    }
+# ---- summary ----
+$sum = [ordered]@{ at = Get-Now; pricesVersion = [string]$prices['version']; added = $added; addedUsd = [math]::Round($addedUsd, 4); total = [double]$st['total']; unattributed = [double]$st['unattributed']; unpriced = [int]$st['unpriced']
+    byRole = $st['byRole']; byDay = $st['byDay']; byGroup = $st['byGroup']; byTask = $st['byTask']; byOutcome = $st['byOutcome']; byModel = $st['byModel']; rows = [int]$st['rows']; skipped = @($skipped)
+    byTaskRole = $st['byTaskRole']; byOutcome24h = [ordered]@{}; bySessionHour = [ordered]@{} }
+foreach ($e in $st['recent']) {
+    $v = [double]$e[1]
+    if ($e[2]) { & $acc $sum.byOutcome24h ([string]$e[2]) $v $false; continue }
+    $ssn = [string]$e[3]
+    if (-not $sum.bySessionHour.Contains($ssn)) { $sum.bySessionHour[$ssn] = [ordered]@{} }
+    & $acc $sum.bySessionHour[$ssn] ((& $utc ([string]$e[0])).ToString('yyyy-MM-ddTHH')) $v $false
 }
 $sum.unattributedPct = if ($sum.total) { [math]::Round(100.0 * $sum.unattributed / $sum.total, 1) } else { 0 }
 Write-AtomicText (Join-Path $costDir 'summary.json') ($sum | ConvertTo-Json -Depth 6)
