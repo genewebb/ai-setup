@@ -13,6 +13,8 @@ Index of memories: one short line per entry, with detail in the files. Topic ent
 - [CORPLTR94 = laptop, never a lab/pack rollout box; CORPLTR94 in pack git = placeholder](feedback_corpltr94_not_a_rollout_box.md)
 - **[Lab data NEVER goes back to IaaS/Azure (incl. SMVMTR1 E:\LabSeeds); saves stay on lab host (Gene 12/10)](feedback_lab_nothing_back_to_azure_2026-12-10.md)**
 - **[NO changes to IaaS boxes (SMVMTR1-3 data, SMVM/SMVMDB 1-3) from 12/06; lab harnesses + pairs only](feedback_no_iaas_changes_lab_only_2026-12-06.md)**
+- **[Speedy work = on SMVMTR1, on the branch Gene names; never author on the laptop clone or cut a new branch (12/11)](feedback_speedy_work_on_stream_host_branch_2026-12-11.md)**
+- [Stream work estimates: use board throughput and parallel lanes, hours not days; never cut scope on a guess (12/11)](feedback_estimates_use_stream_pace_2026-12-11.md)
 - [Kit proposals: stage doc in D:\Laptop, planner reads it and files kit inbox in order; keep the prompt short](feedback_kit_proposals_via_planner.md)
 - **[SMVMTR1 can't read Q:; stage files in \\SMVMTR1\d$\Laptop and use D:\Laptop paths in prompts](reference_smvmtr1_staging_d_laptop.md)**
 - [git pull --ff-only before tasks; read SMVMTR1 .streams by UNC (safe.directory=*)](feedback_git_pull_before_tasks_smvmtr1_read_ok.md)
