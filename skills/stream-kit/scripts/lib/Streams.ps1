@@ -156,6 +156,9 @@ $script:Transitions = @{
     # built>ticketed then ticketed>blocked a builder reclaimed the row between the two calls (kit item
     # IN-20261116135653-12bc). The role is 'plan-withdraw' so only Revise-Task's guarded path can make the move.
     'built>blocked#withdraw' = @('plan-withdraw')
+    # Quality cap (plan change B3): Update-Task.ps1 parks a row at its third quality reject in the same locked write as
+    # the return, so no builder claims it in between. The role is 'quality-cap' so only that path can make the move.
+    'ticketed>blocked#quality-cap' = @('quality-cap')
 }
 
 # A retired row is state done with a `retired` record ({ at, by, note }). Every close and claim rule already treats done
@@ -653,21 +656,54 @@ function Get-Task($doc, [string] $Id) {
     $t[0]
 }
 
-function Add-History($Task, [string] $By, [string] $To, [string] $Note) {
+function Add-History($Task, [string] $By, [string] $To, [string] $Note, [string] $Cause = '') {
     $h = [ordered]@{ at = (Get-Now); by = $By; to = $To; note = $Note }
+    if ($Cause) { $h['cause'] = $Cause }
     $Task.history = @($Task.history) + @($h)
 }
 
+# Why a row went back to ticketed, from a fixed list, so the status page can count quality rejects apart from harness
+# returns (plan change B9, owner decision 2026-12-11).
+$script:TicketCauses = @('verifier-fail', 'integrator-reject', 'prestage-failed', 'salvage', 'stale-claim', 'capacity-limit', 'plan-revise', 'base-moved', 'other')
+$script:QualityCauses = @('verifier-fail', 'integrator-reject')
+
+# A row parks (blocked, one owner question) at its third quality reject; harness returns never count (plan change B3,
+# owner decision D5 of 2026-12-11). Counted since the row's last quality-cap park, so an owner release gives it three
+# more tries. A return written before causes existed carries none and does not count.
+$script:QualityRejectCap = 3
+$script:QualityCapTag = 'QUALITY-CAP'
+
+# The quality rejects in a row's history after its last quality-cap park, oldest first; empty when there are none.
+function Get-QualityRejects($Task) {
+    $out = [Collections.Generic.List[object]]::new()
+    foreach ($e in @($Task.history)) {
+        if (-not $e) { continue }
+        $get = { param($k) if ($e -is [Collections.IDictionary]) { [string]$e[$k] } elseif ($e.PSObject.Properties[$k]) { [string]$e.$k } else { '' } }
+        if ((& $get 'to') -eq 'blocked' -and (& $get 'note').StartsWith($script:QualityCapTag)) { $out.Clear(); continue }
+        if ((& $get 'cause') -in $script:QualityCauses) { $out.Add($e) }
+    }
+    $out.ToArray()
+}
+
+# A move to ticketed from any state but planned is a return; it always carries a cause, 'other' when the writer named
+# none. Returns '' for every other move. Throws BAD-CAUSE for a cause outside the list.
+function Resolve-TicketCause([string] $From, [string] $To, [string] $Cause) {
+    if ($Cause -and $Cause -notin $script:TicketCauses) { throw "BAD-CAUSE '$Cause': one of $($script:TicketCauses -join ', ')" }
+    if ($To -ne 'ticketed' -or $From -in @('planned', 'ticketed')) { return '' }
+    if ($Cause) { $Cause } else { 'other' }
+}
+
 # The only code that changes a task's state. Refuses moves the table does not name.
-function Set-TaskState($Task, [string] $To, [string] $Role, [string] $By, [string] $Note) {
+function Set-TaskState($Task, [string] $To, [string] $Role, [string] $By, [string] $Note, [string] $Cause = '') {
     $from = $Task.state
     $allowed = @()
     foreach ($k in $script:Transitions.Keys) {
         if (($k -split '#')[0] -eq "$from>$To") { $allowed += $script:Transitions[$k] }
     }
     if ($Role -notin $allowed) { throw "TRANSITION-REFUSED $($Task.id): $from -> $To by role '$Role'" }
+    $cause = Resolve-TicketCause ([string]$from) $To $Cause
     $Task.state = $To
-    Add-History $Task $By $To $Note
+    Add-History $Task $By $To $Note $cause
 }
 
 # Who holds the integrator's place, read once per pass: live (fresh integrator.lock), stale (lock past its limit, broken
@@ -1210,11 +1246,11 @@ function Get-LiveSessionIds($Activity, [string] $Role, [datetime] $Now) {
 # row back to ticketed and records its worktree as abandoned, so the reaper exports and attaches the patch before it
 # removes the tree; any other claim is cleared with a history line. Invoke-Watchdog.ps1 (stale beats, ended runner
 # units) and Start-StreamRunner.ps1 (its own unit, after every exit) share it, so a claim is freed one way.
-function Clear-DeadClaim($P, $Task, [string] $By, [string] $Why, [string] $Label = 'stale claim') {
+function Clear-DeadClaim($P, $Task, [string] $By, [string] $Why, [string] $Label = 'stale claim', [string] $Cause = 'stale-claim') {
     $c = $Task.claim
     $Task.claim = $null
     if ($c.role -eq 'build' -and $Task.state -eq 'building') {
-        Set-TaskState $Task 'ticketed' 'status' $By $Why
+        Set-TaskState $Task 'ticketed' 'status' $By $Why $Cause
         if ($Task.ContainsKey('base') -and $Task.base -and $Task.base.worktree) { Add-LineTo $P.Worktrees ("- {0} | {1} | {2} | abandoned ({3})" -f $Task.id, $Task.base.worktree, (Get-Now), $Label) }
     } else { Add-History $Task $By $Task.state $Why }
 }
@@ -1225,14 +1261,14 @@ function Clear-DeadClaim($P, $Task, [string] $By, [string] $Why, [string] $Label
 # six rows on 2026-10-04 when the owner closed a runner batch at about 19:54Z (kit item IN-20261004202424-27bf).
 # Returns the ids it freed (nothing when none). The action reads $unitSession, $unitBy and $unitWhy, never $Session:
 # the action runs inside Invoke-TasksLocked, whose own -Session parameter would shadow a $Session here.
-function Clear-SessionClaims($P, [string] $Session, [string] $By, [string] $Why) {
-    $unitSession = $Session; $unitBy = $By; $unitWhy = $Why
+function Clear-SessionClaims($P, [string] $Session, [string] $By, [string] $Why, [string] $Cause = 'stale-claim') {
+    $unitSession = $Session; $unitBy = $By; $unitWhy = $Why; $unitCause = $Cause
     $unitFreed = [Collections.Generic.List[string]]::new()
     [void](Invoke-TasksLocked $P $By {
         param($doc)
         foreach ($t in $doc.tasks) {
             if (-not $t.claim -or [string]$t.claim.session -ne $unitSession) { continue }
-            Clear-DeadClaim $P $t $unitBy "$unitWhy ($($t.claim.role) claim of $unitSession)" 'runner unit ended'
+            Clear-DeadClaim $P $t $unitBy "$unitWhy ($($t.claim.role) claim of $unitSession)" 'runner unit ended' $unitCause
             $unitFreed.Add([string]$t.id)
         }
         if ($unitFreed.Count) { $doc } else { $null }
@@ -1259,14 +1295,17 @@ function Get-Claimable($P, $doc, [string] $Role, $Held = $null) {
     $released = @($doc.groups | Where-Object { $_.state -in @('released', 'integrating') } | ForEach-Object { $_.id })
     $focus = Get-FocusSet $doc $P
     $frozen = Get-FrozenGroups $P
+    $rzGlobs = @(if ($Role -eq 'integrate' -and $P -and $P.Repo) { Get-RedZoneGlobs $P.Repo })
     $fg = Get-FocusGroups $doc $P
     $r = [ordered]@{ focusGroup = $(if ($fg.groups.Count) { $fg.groups -join '+' } else { $null }); focusSource = $fg.source; ids = [Collections.Generic.List[string]]::new(); rows = [Collections.Generic.List[object]]::new()
         waiting = [Collections.Generic.List[object]]::new(); heldIds = [Collections.Generic.List[string]]::new()
-        held = 0; claimed = 0; notReleased = 0; notFocus = 0; frozen = 0
+        held = 0; claimed = 0; notReleased = 0; notFocus = 0; frozen = 0; redZone = 0; redZoneIds = [Collections.Generic.List[string]]::new()
         ticketed = @($doc.tasks | Where-Object { $_.state -eq 'ticketed' -and $_.kind -in $script:BuildKinds }) }
     foreach ($t in $doc.tasks) {
         if ($t.state -ne $want -or $t.kind -notin $kinds) { continue }
         if ($frozen.Contains([string]$t.group)) { $r.frozen++; continue }
+        # A red-zone row waits for an owner release (Integrate-Patch.ps1 RED-ZONE-HELD), so it must not launch integrator units.
+        if ($Role -eq 'integrate' -and (Test-RedZoneHeld $t $rzGlobs $P.Repo)) { $r.redZone++; $r.redZoneIds.Add([string]$t.id); continue }
         if (-not $focus.Contains([string]$t.id)) { $r.notFocus++; continue }
         # The integrator lands a closed group's leftover built row (Get-FocusSet: final review I1); claims stay released-only.
         if ($Role -ne 'integrate' -and $t.group -notin $released) { $r.notReleased++; continue }
@@ -1275,6 +1314,8 @@ function Get-Claimable($P, $doc, [string] $Role, $Held = $null) {
             if ($Held.Contains([string]$t.id)) { $r.held++; $r.heldIds.Add([string]$t.id); continue }
         }
         if ($Role -eq 'build' -and -not (Test-BuildReady $P $doc $t)) { $r.waiting.Add($t); continue }
+        # A write set revised after planning can overlap a row now building: the build claim waits for it (plan change B6).
+        if ($Role -eq 'build' -and @(Get-BuildingWriteSetClash $doc $t).Count) { $r.waiting.Add($t); continue }
         # Integrate-Patch.ps1 drains a built row only once every dependsOn row is integrated or done (an in-place mockup
         # needs no dependency), so a row behind an unlanded dependency waits here too: the gate counted it and launched
         # units that drained NONE (kit item IN-20261126192423-e6e3).
@@ -1820,6 +1861,51 @@ function Test-WriteSetOverlap($A, $B) {
     $false
 }
 
+# RED ZONES (plan change B2, owner decision D6): `docs/streams/red-zones.yaml` in the product repository lists path
+# globs, one `- <glob>` line each. A row whose write set meets one is high-risk: Add-Tasks.ps1 and Revise-Task.ps1
+# store the matched globs in the row's `redZone` field, and once built it waits for an owner release instead of
+# integrating unattended. A missing file means no red zone. The globs use -like with paths normalized to `/`, so
+# `*` also crosses folders, and an entry ending in `/` is a folder.
+function Get-RedZoneGlobs([string] $Repo) {
+    $f = Join-Path $Repo 'docs/streams/red-zones.yaml'
+    if (-not (Test-Path -LiteralPath $f)) { return @() }
+    @(Get-Content -LiteralPath $f | ForEach-Object {
+            if ($_ -match '^\s*-\s*(.+?)\s*$') {
+                $g = ($Matches[1] -replace '\s+#.*$', '').Trim().Trim('"', "'")
+                if ($g) { ConvertTo-RepoRel $g }
+            }
+        } | Select-Object -Unique)
+}
+function Get-RedZoneMatches($Globs, $WriteSet) {
+    @(@($Globs) | Where-Object { $_ -and (Test-WriteSetOverlap @($WriteSet) @($_)) })
+}
+# SHA-256 of the row's kept patch (artifacts.patch, relative to the repo), or '' when there is none.
+function Get-RowPatchHash($Row, [string] $Repo) {
+    $rel = [string] $(if ($Row['artifacts']) { $Row['artifacts']['patch'] })
+    if (-not $rel) { return '' }
+    $p = if ([IO.Path]::IsPathRooted($rel)) { $rel } elseif ($Repo) { Join-Path $Repo $rel } else { '' }
+    if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { return '' }
+    (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash
+}
+# True while a row meets a red-zone glob (live list or its stored redZone) and carries no owner release for its current patch.
+# A release covers the one patch the owner saw: it counts only while the row's patch still hashes to the released one,
+# so a bounce and rebuild (or a widened write set with a new patch) is held again.
+function Test-RedZoneHeld($Row, $Globs, [string] $Repo = '') {
+    $rel = $Row['redZoneRelease']
+    if ($rel -and $rel['patchHash'] -and $rel['patchHash'] -eq (Get-RowPatchHash $Row $Repo)) { return $false }
+    $all = @(@($Globs) + @($Row['redZone']) | Where-Object { $_ } | Select-Object -Unique)
+    @(Get-RedZoneMatches $all $Row['writeSet']).Count -gt 0
+}
+# Stores the matched globs on the row (an empty match removes the field) and returns them; a change is a history line.
+function Set-RowRedZone($Row, $Globs, [string] $Session) {
+    $hit = @(Get-RedZoneMatches $Globs $Row['writeSet'])
+    $was = @(if ($Row -is [Collections.IDictionary] -and $Row.Contains('redZone')) { $Row['redZone'] })
+    if ((@($was) -join '|') -ne ($hit -join '|')) {
+        if ($hit.Count) { $Row['redZone'] = $hit } elseif ($Row -is [Collections.IDictionary] -and $Row.Contains('redZone')) { $Row.Remove('redZone') }
+        if ($Row['history']) { Add-History $Row $Session $Row['state'] $(if ($hit.Count) { "RED-ZONE: write set meets $($hit -join ', '); waits for an owner release once built" } else { 'RED-ZONE cleared: write set meets no red-zone glob' }) }
+    }
+    $hit
+}
 # ORDERED-BY-MERGE (owner ruling 2026-10-18, kit item IN-20261018133755-8c9f): two rows may share a composition /
 # registration file with no dependsOn chain, because each only appends registration lines there and the merge orders
 # them. True only when A and B overlap and EVERY overlapping pair is the same exact path (no wildcard, no directory
@@ -1830,6 +1916,18 @@ function Test-WriteSetOverlap($A, $B) {
 # (COMPOSITION-EDIT); two rows that allocate the same id in parallel are caught at integration (Get-AllocatorDuplicates).
 $script:AllocatorFileRx = '(^|/)ids\.yaml$'
 $script:CompositionFileRx = '(^|/)src/Composition/|(^|/)Program\.cs$|Module\.cs$|ServiceCollectionExtensions\.cs$|(^|/)Routes\.razor$|(^|/)ids\.yaml$'
+# The ids of the rows now building whose write set overlaps row $T's, a shared composition file excepted (ORDERED-BY-MERGE).
+# Empty when none. The claim checks it because Revise-Task.ps1 can widen a write set after both rows were planned (plan change B6).
+function Get-BuildingWriteSetClash($doc, $T) {
+    $ws = @($T.writeSet | Where-Object { $_ })
+    if (-not $ws.Count) { return @() }
+    @(foreach ($o in $doc.tasks) {
+        if ($o.state -ne 'building' -or [string]$o.id -eq [string]$T.id) { continue }
+        $ows = @($o.writeSet | Where-Object { $_ })
+        if ($ows.Count -and (Test-WriteSetOverlap $ws $ows) -and -not (Test-MergeOrderedOverlap $ws $ows)) { [string]$o.id }
+    })
+}
+
 function Test-MergeOrderedOverlap($A, $B) {
     $as = @(@($A) | Where-Object { $_ } | ForEach-Object { ([string]$_ -replace '\\', '/') -replace '^\./', '' })
     $bs = @(@($B) | Where-Object { $_ } | ForEach-Object { ([string]$_ -replace '\\', '/') -replace '^\./', '' })
@@ -2132,6 +2230,41 @@ function Get-ReleasesPerHour($doc, [int] $Hours = 6, [datetime] $Now = (Get-Date
     [ordered]@{ hours = $Hours; perHour = $counts; total = [int]($counts | Measure-Object -Sum).Sum }
 }
 
+# Return rates and lead time over the last 7 and 30 days (plan change B9). A return is a history entry carrying a cause
+# (Resolve-TicketCause); quality returns are the QualityCauses, harness returns every other cause. Both rates divide by
+# the moves to built in the window, and read $null when nothing was built. Lead time is minutes from a row's first
+# ticketed entry to its first integrated entry, for rows whose first integrated entry is in the window; the median is
+# $null when no row landed. Entries written before causes existed carry none and count as no return.
+function Get-ReturnRates($doc, [int[]] $Days = @(7, 30), [datetime] $Now = (Get-Date).ToUniversalTime()) {
+    $utc = { param($raw) if ($raw -is [datetime]) { $raw.ToUniversalTime() } else { [datetime]::Parse([string]$raw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal) } }
+    $out = [ordered]@{}
+    foreach ($d in $Days) {
+        $from = $Now.AddDays(-$d); $built = 0; $quality = 0; $harness = 0; $leads = [Collections.Generic.List[double]]::new()
+        foreach ($t in $doc.tasks) {
+            $firstTicketed = $null; $firstIntegrated = $null
+            foreach ($e in @($t.history)) {
+                if (-not $e -or -not $e.at) { continue }
+                $at = & $utc $e.at
+                if ($e.to -eq 'ticketed' -and -not $firstTicketed) { $firstTicketed = $at }
+                if ($e.to -eq 'integrated' -and -not $firstIntegrated) { $firstIntegrated = $at }
+                if ($at -lt $from -or $at -gt $Now) { continue }
+                if ($e.to -eq 'built') { $built++ }
+                $c = if ($e -is [System.Collections.IDictionary]) { [string]$e['cause'] } elseif ($e.PSObject.Properties['cause']) { [string]$e.cause } else { '' }
+                if ($c) { if ($c -in $script:QualityCauses) { $quality++ } else { $harness++ } }
+            }
+            if ($firstTicketed -and $firstIntegrated -and $firstIntegrated -ge $from -and $firstIntegrated -le $Now -and $firstIntegrated -ge $firstTicketed) {
+                $leads.Add(($firstIntegrated - $firstTicketed).TotalMinutes)
+            }
+        }
+        $med = $null
+        if ($leads.Count) { $s = @($leads | Sort-Object); $n = $s.Count; $med = if ($n % 2) { $s[($n - 1) / 2] } else { ($s[$n / 2 - 1] + $s[$n / 2]) / 2 }; $med = [int][math]::Round($med) }
+        $out["d$d"] = [ordered]@{ days = $d; built = $built; quality = $quality; harness = $harness
+            qualityRate = if ($built) { [math]::Round($quality / $built, 3) } else { $null }
+            harnessRate = if ($built) { [math]::Round($harness / $built, 3) } else { $null }
+            leadMedianMinutes = $med; landed = $leads.Count }
+    }
+    $out
+}
 # $ById (from Get-TaskIndex) skips rebuilding the id table over the whole board on every call: Add-Tasks.ps1 asks this
 # for many pairs under the tasks.json lock, and an 81-row release ran 15 min there (kit item IN-20261010174706-ed53).
 # The table holds the task objects themselves, so a dependsOn edit made after it was built is still seen.
@@ -2161,6 +2294,46 @@ function Invoke-Git([string] $Dir, [string[]] $GitArgs) {
     $out
 }
 
+# The .gitattributes files a patch CREATES, as paths. git apply reads attributes from the tree as it stands when the
+# apply starts, so an attributes file added by the same patch does not hold while that apply writes: under
+# core.autocrlf=true a '* -text' golden file lands CRLF and the reverse of the patch then fails (kit item
+# IN-20261212025833-606c). An attributes file that already exists is left to the one-pass apply.
+function Get-PatchNewAttributeFiles([string] $PatchPath) {
+    if (-not $PatchPath -or -not (Test-Path -LiteralPath $PatchPath)) { return @() }
+    $found = [Collections.Generic.List[string]]::new()
+    $cur = $null
+    foreach ($pl in [IO.File]::ReadLines($PatchPath)) {
+        if ($pl -match '^diff --git a/(\S+) b/(\S+)$') { $bPath = $Matches[2]; $cur = if ($bPath -match '(^|/)\.gitattributes$') { $bPath } else { $null }; continue }
+        if ($cur -and $pl -match '^new file mode ') { $found.Add($cur); $cur = $null }
+    }
+    return $found.ToArray()
+}
+
+# Applies or reverses a patch on a tree like 'git apply --binary --whitespace=nowarn [-R]' (Invoke-Git: throws on a
+# failure). A patch that creates a .gitattributes file goes in two passes so the new attributes hold for every other
+# file: forward writes the attributes files first with core.autocrlf off (a '* -text' file matches itself), then the
+# rest; reverse takes the rest out first and the attributes files last. -Check runs the same passes with --check and
+# returns $true or $false instead of throwing.
+function Invoke-PatchApply([string] $Dir, [string] $PatchPath, [switch] $Reverse, [switch] $Check) {
+    $base = @('apply'); if ($Check) { $base += '--check' }; if ($Reverse) { $base += '-R' }
+    $base += @('--binary', '--whitespace=nowarn')
+    $attr = @(Get-PatchNewAttributeFiles $PatchPath)
+    $passes = if (-not $attr.Count) { , @{ pre = @(); args = $base } }
+    else {
+        $inc = @($attr | ForEach-Object { "--include=$_" }); $exc = @($attr | ForEach-Object { "--exclude=$_" })
+        $attrPass = @{ pre = @('-c', 'core.autocrlf=false'); args = $base + $inc }
+        $restPass = @{ pre = @(); args = $base + $exc }
+        if ($Reverse) { @($restPass, $attrPass) } else { @($attrPass, $restPass) }
+    }
+    foreach ($ps in $passes) {
+        $out = & git -C $Dir @($ps.pre) @($ps.args) $PatchPath 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            if ($Check) { return $false }
+            throw "git $(@($ps.pre) + @($ps.args) -join ' ') $PatchPath failed in ${Dir}: $($out -join "`n")"
+        }
+    }
+    if ($Check) { return $true }
+}
 # The ticket text a build packet copies as READ-FIRST, as lines; nothing when the file is missing or names no READ FIRST.
 # A matching heading takes its whole section, to the next heading of the same or a higher level: an "## Order (read
 # first)" heading has a blank line before its text, so a paragraph rule copied the heading alone (kit item

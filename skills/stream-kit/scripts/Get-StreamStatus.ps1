@@ -827,6 +827,12 @@ foreach ($t in @($doc.tasks | Where-Object { $_.state -eq 'building' -and $_.cla
 # ---- main tree lock and author release rate (kit item IN-20261002161450-c89b) ----
 # One holder of .streams\main-grader.lock for more than 20 minutes starves every author RED re-run and every apply. On
 # 2026-10-02 that went unseen for 15 hours, while releases fell from 16-20/h to 0-7/h; both are now on the board.
+# RED ZONES (plan change B2): a built row whose write set meets docs/streams/red-zones.yaml waits for the owner's release
+# (Send-OwnerAnswer.ps1 -Target redzone:<id>), so the owner queue lists each one with its globs.
+$redZoneGlobs = @(Get-RedZoneGlobs $Repo)
+$redZoneHeld = @($doc.tasks | Where-Object { $_.state -eq 'built' -and (Test-RedZoneHeld $_ $redZoneGlobs $Repo) } | ForEach-Object {
+        $g = @(Get-RedZoneMatches @(@($redZoneGlobs) + @($_['redZone']) | Where-Object { $_ } | Select-Object -Unique) $_['writeSet'])
+        "$($_.id) meets $($g -join ', '); release: Send-OwnerAnswer.ps1 -Repo <repo> -Target redzone:$($_.id) -Answer yes" })
 # A commit that failed after integration (Integrate-Patch.ps1 writes .streams\uncommitted.json) leaves a landed row's
 # files uncommitted on main until a drain retries it (kit item IN-20261119220147-a032).
 $uncommittedFile = Join-Path $P.Root 'uncommitted.json'
@@ -843,6 +849,7 @@ if ($mainLock -and $mainLock.minutes -gt $script:MainLockFlagMinutes) {
     $flags.Add("main tree held $($mainLock.minutes) min by '$($mainLock.holder)': author RED re-runs and applies wait behind main-grader.lock")
 }
 $releases = Get-ReleasesPerHour $doc 6
+$returns = Get-ReturnRates $doc
 $buffer['readyPlanned'] = $readyPlanned; $buffer['redQueued'] = $redQueued; $buffer['waitingOnUnticketed'] = $waitUnticketed
 $ownerAnswers = @()
 $inbox = [ordered]@{}
@@ -1183,14 +1190,15 @@ function Get-LeftToPlan($doc, [string] $repo) {
 $leftToPlan = Get-LeftToPlan $doc $Repo
 
 $model = [ordered]@{
-    at = Get-Now; repo = $Repo; groups = @($groups); tasks = @($tasks); flags = @($flags); rolesSeen = $roles; sessions = $sessions; claimable = $claimable; buffer = $buffer; mainLock = $mainLock; releases = $releases; depReview = @($depReview); authorRank = $authorRank; inbox = $inbox; forecast = $boardForecast
+    at = Get-Now; repo = $Repo; groups = @($groups); tasks = @($tasks); flags = @($flags); rolesSeen = $roles; sessions = $sessions; claimable = $claimable; buffer = $buffer; mainLock = $mainLock; releases = $releases; returns = $returns; depReview = @($depReview); authorRank = $authorRank; inbox = $inbox; forecast = $boardForecast
     leftToPlan = $leftToPlan
     disks = @($diskReport)
     # The page renders whatever this lists, in this order, so a bucket can never be added here and missed there.
     stateBuckets = @($StateBuckets)
     owner = [ordered]@{ questions = OwnerQuestions (Lines $P.Questions); escalations = Escalations (OwnerQuestions (Lines $P.Questions)); prompts = OwnerPrompts (Lines $P.Prompts); gates = Lines $P.Gates; worktrees = Worktrees $P.Worktrees
         uncommitted = @($doc.tasks | Where-Object { $_.state -in 'integrated', 'done' -and -not (Test-Retired $_) } | ForEach-Object { $_.id })
-        answers = @($ownerAnswers) }
+        answers = @($ownerAnswers)
+        redZone = @($redZoneHeld) }
 }
 if ($Json) { $model | ConvertTo-Json -Depth 20; exit 0 }
 $all = @($doc.tasks)

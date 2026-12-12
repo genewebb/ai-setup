@@ -6,7 +6,7 @@
 # (ask beats allow by tier, globs cannot say "except"), so this hook re-imposes the prompt.
 #
 # Runs via hook-dispatch.ps1 -Id destructive-path-guard on every Bash/PowerShell call.
-# Emits {"permissionDecision":"ask"} ONLY when BOTH hold:
+# Emits {"permissionDecision":"ask"} ("deny" inside an unattended stream runner unit) ONLY when BOTH hold:
 #   1. a destructive verb sits in command position (rm, rmdir, rd, del, erase, Remove-Item, ri,
 #      or find ... -delete), and
 #   2. some path token in the command is absolute AND outside the trusted roots, or is a
@@ -44,11 +44,22 @@ try {
     $offender = Find-OutsideScopeToken (Get-CommandPathTokens $cmd -Posix:([string]$d.tool_name -eq 'Bash')) $roots
 
     if ($offender) {
+        $rootList = (@($roots) | ForEach-Object { $_.TrimEnd('\') }) -join ', '
+        # A stream runner unit (STREAM_UNIT_OUT set by Start-StreamRunner -Live) runs unattended: an ask there waits for an
+        # owner who is not watching and stalls the whole role, so the call is denied with a reason the model can act on.
+        if ($env:STREAM_UNIT_OUT) {
+            $decision = 'deny'
+            $reason   = "destructive-path-guard: refused in an unattended stream unit, which cannot answer a prompt: the destructive command targets a path outside the repo/scratch roots ($offender). Retry with an absolute path under a trusted root, written out in full: the Bash tool keeps no shell variables between calls, so an empty variable turns a repo path into one at the drive root. Trusted roots: $rootList."
+        }
+        else {
+            $decision = 'ask'
+            $reason   = "destructive-path-guard: destructive command targets a path outside the repo/scratch roots ($offender). Trusted roots: $rootList. Confirm before it runs."
+        }
         @{
             hookSpecificOutput = @{
                 hookEventName            = 'PreToolUse'
-                permissionDecision       = 'ask'
-                permissionDecisionReason = "destructive-path-guard: destructive command targets a path outside the repo/scratch roots ($offender). Trusted roots: $((@($roots) | ForEach-Object { $_.TrimEnd('\') }) -join ', '). Confirm before it runs."
+                permissionDecision       = $decision
+                permissionDecisionReason = $reason
             }
         } | ConvertTo-Json -Compress -Depth 5
     }

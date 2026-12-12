@@ -132,7 +132,7 @@ function Save-PreBatchSnapshot([string] $PatchPath, [string] $SnapDir) {
     }
 }
 function Undo-BatchApply([string] $PatchPath, [string] $SnapDir) {
-    try { [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $PatchPath)); return 'REVERSED' } catch { $why = ("$_" -split "`n")[0].Trim() }
+    try { [void](Invoke-PatchApply $Repo $PatchPath -Reverse); return 'REVERSED' } catch { $why = ("$_" -split "`n")[0].Trim() }
     if (-not $SnapDir -or -not (Test-Path -LiteralPath $SnapDir -PathType Container)) { return "FAILED no pre-batch snapshot ($why)" }
     try {
         $aside = "$SnapDir.aside"
@@ -171,19 +171,19 @@ function Invoke-CensusFlush {
     $runCensus = { @(& pwsh -NoProfile -NonInteractive -File $cScript -Root $Repo 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match '^FAIL\s+([^\s:]+)' } | ForEach-Object { $Matches[1] }) }
     $keep = @($held); $back = @(); $culpritRed = @()
     if ($cScript -and (Test-Path -LiteralPath $cScript)) {
-        for ($i = $held.Count - 1; $i -ge 0; $i--) { [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', [string]$held[$i].patch)) }
+        for ($i = $held.Count - 1; $i -ge 0; $i--) { [void](Invoke-PatchApply $Repo ([string]$held[$i].patch) -Reverse) }
         $baseFails = @(& $runCensus)
-        foreach ($h in $held) { [void](Invoke-Git $Repo @('apply', '--binary', '--whitespace=nowarn', [string]$h.patch)) }
+        foreach ($h in $held) { [void](Invoke-PatchApply $Repo ([string]$h.patch)) }
         $newFails = @(& $runCensus | Where-Object { $baseFails -notcontains $_ })
         "CENSUS-FLUSH $($held.Count) held row(s): $(if ($newFails.Count) { "red $($newFails -join ',')" } else { 'green' })"
         if ($newFails.Count) {
-            for ($i = $held.Count - 1; $i -ge 0; $i--) { [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', [string]$held[$i].patch)) }
+            for ($i = $held.Count - 1; $i -ge 0; $i--) { [void](Invoke-PatchApply $Repo ([string]$held[$i].patch) -Reverse) }
             $keep = @()
             for ($i = 0; $i -lt $held.Count; $i++) {
-                [void](Invoke-Git $Repo @('apply', '--binary', '--whitespace=nowarn', [string]$held[$i].patch))
+                [void](Invoke-PatchApply $Repo ([string]$held[$i].patch))
                 $culpritRed = @(& $runCensus | Where-Object { $baseFails -notcontains $_ })
                 if ($culpritRed.Count) {
-                    [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', [string]$held[$i].patch))
+                    [void](Invoke-PatchApply $Repo ([string]$held[$i].patch) -Reverse)
                     $back = @($held[$i..($held.Count - 1)]); break
                 }
                 $keep += $held[$i]
@@ -194,7 +194,7 @@ function Invoke-CensusFlush {
     for ($j = 0; $j -lt $back.Count; $j++) {
         $bid = [string]$back[$j].id
         $why = if ($j -eq 0) { "integrate: census $($culpritRed -join ',') red only with this patch (census flush; patch reversed)" } else { "integrate: reversed with census-held $([string]$back[0].id), held before it (census flush; patch kept)" }
-        & $update -Repo $Repo -Task $bid -Role integrate -Session $Session -To ticketed -Note $why | Out-Null
+        & $update -Repo $Repo -Task $bid -Role integrate -Session $Session -To ticketed -Cause integrator-reject -Note $why | Out-Null
         Add-Decision $P $Session "census flush: $bid back to ticketed: $why"
         "REVERSED $bid (census flush)"
     }
@@ -300,6 +300,13 @@ $allBuilt = @($doc.tasks | Where-Object { $_.state -eq 'built' -and (-not $taskS
 $frozenGroups = Get-FrozenGroups $P
 foreach ($fz in @($allBuilt | Where-Object { $frozenGroups.Contains([string]$_.group) })) { "FROZEN $($fz.id) (built; the owner holds group $($fz.group), config focus.frozen)" }
 $allBuilt = @($allBuilt | Where-Object { -not $frozenGroups.Contains([string]$_.group) })
+# RED ZONES (plan change B2): a built row whose write set meets a red-zone glob (lib\Streams.ps1 Get-RedZoneGlobs,
+# read live so a glob added after ticketing counts too, plus the globs stored on the row) stays built until the owner
+# releases it (row field redZoneRelease), named or not by -Task.
+$redZoneGlobs = @(Get-RedZoneGlobs $Repo)
+$redHeld = @($allBuilt | Where-Object { (Test-RedZoneHeld $_ $redZoneGlobs $Repo) })
+foreach ($rz in $redHeld) { "RED-ZONE-HELD $($rz.id) (built; write set meets $(@(Get-RedZoneMatches (@($redZoneGlobs) + @($rz['redZone']) | Select-Object -Unique) $rz['writeSet']) -join ', '); waits for an owner release)" }
+$allBuilt = @($allBuilt | Where-Object { $redHeld -notcontains $_ })
 foreach ($nf in @($allBuilt | Where-Object { -not $focusSet.Contains([string]$_.id) })) { "NOT-FOCUS $($nf.id) (built; waits for its group $($nf.group) to become focus)" }
 # Applied in PRIORITY order (lib\Streams.ps1 Get-PriorityRankMap: the focus groups as written in config.json), board
 # order inside a group (owner ruling 2026-10-14).
@@ -346,7 +353,7 @@ if (-not $t) {
 # Invoke-Grader answered NO-GRADER without writing a main log, the red branch threw reading that log, and G3.T268's
 # patch stayed applied on main (kit item IN-20261003183249-a488).
 if (-not (Get-Field $t 'artifacts', 'check') -and -not (Get-Field $t 'artifacts', 'grader')) {
-    & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Note 'integrate: bounced before the apply, the row has neither a check nor a grader to verify it on main (patch kept; the builder records artifacts.check and hands off again)' | Out-Null
+    & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Cause other -Note 'integrate: bounced before the apply, the row has neither a check nor a grader to verify it on main (patch kept; the builder records artifacts.check and hands off again)' | Out-Null
     Add-Decision $P $Session "bounced $($t.id) to ticketed before the apply: neither artifacts.check nor a grader"
     "BOUNCED $($t.id) (neither a check nor a grader)"; exit 0
 }
@@ -357,7 +364,7 @@ if (-not (Get-Field $t 'artifacts', 'check') -and -not (Get-Field $t 'artifacts'
 $drift = Get-DependencyBaseDrift $P $doc $t
 if ($drift.Count) {
     $what = @($drift | ForEach-Object { "$($_.dep) ($($_.leaf) was $($_.recorded), now $($_.now))" }) -join '; '
-    & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Note "BASE-STALE: built on dependency patch(es) that changed before landing: $what (patch kept; rebuild restores it on the current base and re-verifies)" | Out-Null
+    & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Cause base-moved -Note "BASE-STALE: built on dependency patch(es) that changed before landing: $what (patch kept; rebuild restores it on the current base and re-verifies)" | Out-Null
     Add-Decision $P $Session "BASE-STALE $($t.id) to ticketed: $what"
     "BASE-STALE $($t.id) ($what)"; exit 0
 }
@@ -370,7 +377,7 @@ if (Test-Path -LiteralPath $patch -PathType Leaf) {
     $weak = @(Get-TestWeakening $patch $(if (Test-Path -LiteralPath $tkt) { [IO.File]::ReadAllText($tkt) } else { '' }))
     if ($weak.Count) {
         $what = $weak -join '; '
-        & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Note "TEST-WEAKENED: refused before the apply, the patch weakens a test its ticket does not name as intended to change: $what (patch kept; restore the test, or the ticket names the test file)" | Out-Null
+        & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Cause integrator-reject -Note "TEST-WEAKENED: refused before the apply, the patch weakens a test its ticket does not name as intended to change: $what (patch kept; restore the test, or the ticket names the test file)" | Out-Null
         Add-Decision $P $Session "TEST-WEAKENED $($t.id) to ticketed: $what"
         "TEST-WEAKENED $($t.id) ($what)"; exit 0
     }
@@ -394,7 +401,7 @@ if ((Test-Path -LiteralPath $patch -PathType Leaf) -and -not @(Get-PatchPaths $p
         "RETRY $($t.id) (no code change, grader exit $gcode)"; exit 0
     }
     $fails = ($g | Where-Object { "$_" -like 'FAIL *' }) -join ' | '
-    & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Note "integrate: no code change handed off, but its check/grader is RED on main (log $mainLog): $fails" | Out-Null
+    & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Cause integrator-reject -Note "integrate: no code change handed off, but its check/grader is RED on main (log $mainLog): $fails" | Out-Null
     Add-Decision $P $Session "$($t.id): no-code-change row red on main; to ticketed"
     "BOUNCED $($t.id) (no code change, red on main)"; exit 0
 }
@@ -446,15 +453,13 @@ if ($batchMax -gt 1) {
             # A composition file may be shared by batch rows (ORDERED-BY-MERGE): the row joins only when the batch so
             # far plus its patch still applies as one; an id register never joins (ID-CLASH needs the single drain).
             if ($cps.Count -and -not @($cps | Where-Object { $_ -match $script:AllocatorFileRx -or ($bSeen.Contains($_) -and $_ -notmatch $script:CompositionFileRx) }).Count) {
-                & git -C $Repo apply --check --binary --whitespace=nowarn $cp 2>&1 | Out-Null
-                if ($LASTEXITCODE -eq 0 -and -not @(Get-AllocatorDuplicates $Repo $cp | Where-Object { $_ }).Count) { $ok = $true }
+                if ((Invoke-PatchApply $Repo $cp -Check) -and -not @(Get-AllocatorDuplicates $Repo $cp | Where-Object { $_ }).Count) { $ok = $true }
                 if ($ok -and @($cps | Where-Object { $bSeen.Contains($_) }).Count) {
                     $trial = Join-Path $P.Patches "batch-trial-$PID.patch"
                     $tsb = [Text.StringBuilder]::new()
                     foreach ($tp in @(@($bRows | ForEach-Object { $bPatch[[string]$_.id] }) + $cp)) { $ttxt = [IO.File]::ReadAllText($tp); [void]$tsb.Append($ttxt); if (-not $ttxt.EndsWith("`n")) { [void]$tsb.Append("`n") } }
                     [IO.File]::WriteAllText($trial, $tsb.ToString())
-                    & git -C $Repo apply --check --binary --whitespace=nowarn $trial 2>&1 | Out-Null
-                    if ($LASTEXITCODE -ne 0) { $ok = $false }
+                    if (-not (Invoke-PatchApply $Repo $trial -Check)) { $ok = $false }
                     Remove-Item -LiteralPath $trial -Force -ErrorAction SilentlyContinue
                 }
             }
@@ -471,8 +476,7 @@ if ($batchMax -gt 1) {
         $sb = [Text.StringBuilder]::new()
         foreach ($r in $bRows) { $txt = [IO.File]::ReadAllText($bPatch[[string]$r.id]); [void]$sb.Append($txt); if (-not $txt.EndsWith("`n")) { [void]$sb.Append("`n") } }
         [IO.File]::WriteAllText($combined, $sb.ToString())
-        & git -C $Repo apply --check --binary --whitespace=nowarn $combined 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { $bOk = $true } else { Remove-Item -LiteralPath $combined -Force -ErrorAction SilentlyContinue }
+        if (Invoke-PatchApply $Repo $combined -Check) { $bOk = $true } else { Remove-Item -LiteralPath $combined -Force -ErrorAction SilentlyContinue }
     }
     if (-not $bOk) { $bLock.Dispose() } else {
         $bIds = @($bRows | ForEach-Object { [string]$_.id })
@@ -506,7 +510,7 @@ if ($batchMax -gt 1) {
         Write-StepTime $bId 'baseline-census'
         $script:preBatchDir = Join-Path $P.Patches "$bId.prebatch"; $script:preBatchPatch = $combined
         Save-PreBatchSnapshot $combined $script:preBatchDir
-        [void](Invoke-Git $Repo @('apply', '--binary', '--whitespace=nowarn', $combined))
+        [void](Invoke-PatchApply $Repo $combined)
         $script:appliedPatch = $combined; $script:appliedTask = $t.id
         $bNew = @(Get-Content -LiteralPath $combined | ForEach-Object -Begin { $cur = $null } -Process {
                 if ($_ -match '^diff --git a/(.+?) b/(.+)$') { $cur = $Matches[2] } elseif ($cur -and $_ -match '^new file mode') { $cur } })
@@ -681,7 +685,7 @@ if ($batchMax -gt 1) {
             foreach ($r in @($bRows | Where-Object { $landed -notcontains $_ })) {
                 $revLock = Enter-MainTreeLock $P "integrate $($r.id) reverse" 600
                 try {
-                    [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $bPatch[[string]$r.id]))
+                    [void](Invoke-PatchApply $Repo $bPatch[[string]$r.id] -Reverse)
                     "RETRY $($r.id) (batch state write refused; its patch reversed, still built)"
                 } catch {
                     Add-Decision $P $Session "batch ${bId}: $($r.id) state write refused and its patch did not reverse ($($_.Exception.Message)); left on main, still built"
@@ -746,7 +750,7 @@ if ($batchMax -gt 1) {
     }
 }$applyLock = Enter-MainTreeLock $P "integrate $($t.id) apply" 600
 if (-not $applyLock) { "RETRY $($t.id) (main tree busy: $(Get-MainTreeLockHolder $P))"; exit 0 }
-& git -C $Repo apply --check --binary --whitespace=nowarn $patch 2>&1 | Out-Null; $applyExit = $LASTEXITCODE
+$applyExit = if (Invoke-PatchApply $Repo $patch -Check) { 0 } else { 1 }
 # STRAY-EMPTY (kit item IN-20261019112954-86bc): a 0-byte UNTRACKED file at a path the patch creates is not a moved
 # base. A builder's [IO.File] call with a relative path resolves against the process directory, the main tree, not
 # its Set-Location worktree, and left an empty tests/Tests.Web/CredentialPickerTests.cs there; G14.T028 REBASEd twice
@@ -768,7 +772,7 @@ if ($applyExit -ne 0) {
             $dst = Join-Path $strayDir $s; New-Item -ItemType Directory -Path (Split-Path $dst) -Force | Out-Null
             Move-Item -LiteralPath (Join-Path $Repo $s) -Destination $dst
         }
-        & git -C $Repo apply --check --binary --whitespace=nowarn $patch 2>&1 | Out-Null; $applyExit = $LASTEXITCODE
+        $applyExit = if (Invoke-PatchApply $Repo $patch -Check) { 0 } else { 1 }
         if ($applyExit -eq 0) {
             Add-Decision $P $Session "$($t.id): moved empty untracked file(s) at patch paths out of the main tree to $strayDir before apply: $($strays -join ', ')"
             "STRAY-EMPTY $($t.id) $($strays -join ',')"
@@ -797,8 +801,7 @@ if (-not $clean) {
 # nothing to apply or commit: the row is integrated with a note.
 $alreadyOnMain = $false
 if (-not $clean) {
-    & git -C $Repo apply --check --reverse --binary --whitespace=nowarn $patch 2>&1 | Out-Null
-    if ($LASTEXITCODE -eq 0) {
+    if (Invoke-PatchApply $Repo $patch -Reverse -Check) {
         $held = @(Get-PatchPaths $patch)
         & git -C $Repo diff --quiet HEAD -- @held 2>&1 | Out-Null; $sameAsHead = $LASTEXITCODE -eq 0
         $untracked = @(& git -C $Repo ls-files --others --exclude-standard -- @held 2>$null)
@@ -825,7 +828,7 @@ if ($clean -and -not $alreadyOnMain) {
     }
 }
 if (-not $clean) {
-    & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Note "rebase: base moved (patch kept as the builder's starting point)$mergeWhy" | Out-Null
+    & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Cause base-moved -Note "rebase: base moved (patch kept as the builder's starting point)$mergeWhy" | Out-Null
     $applyLock.Dispose()
     "REBASE $($t.id)"; exit 0
 }
@@ -884,7 +887,7 @@ if ($censusCfg -is [Collections.IDictionary] -and $censusCfg['script'] -and -not
     }
 }
 Write-StepTime $t.id 'baseline-census' $baselineState
-if (-not $alreadyOnMain) { [void](Invoke-Git $Repo @('apply', '--binary', '--whitespace=nowarn', $patch)) }
+if (-not $alreadyOnMain) { [void](Invoke-PatchApply $Repo $patch) }
 $script:appliedPatch = $patch; $script:appliedTask = $t.id
 # INTENT-TO-ADD (kit item IN-20261106113700-53f1): a check that reads the index (a census over `git ls-files --cached`)
 # sees a file the patch creates in the builder's worktree, where Export-TaskPatch staged it, but not on main, where the
@@ -918,13 +921,13 @@ try {
 }
 catch {
     $revLock = Enter-MainTreeLock $P "integrate $($t.id) reverse" 600
-    [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $patch))
+    [void](Invoke-PatchApply $Repo $patch -Reverse)
     $script:appliedPatch = $null
     if ($revLock) { $revLock.Dispose() }
     & git -C $Repo update-index -q --refresh 2>&1 | Out-Null
     $err = ("$_" -split "`n")[0].Trim()
     Add-Decision $P $Session "grader run for $($t.id) threw; patch reversed: $err"
-    & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Note "integrate: grader could not run on main (patch reversed): $err" | Out-Null
+    & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Cause other -Note "integrate: grader could not run on main (patch reversed): $err" | Out-Null
     "REVERSED $($t.id) (grader error)"; exit 0
 }
 # The grade's split by script comes from Invoke-Grader's `== <dir> <script> exit <n> in <s>s` section lines.
@@ -935,7 +938,7 @@ Write-StepTime $t.id 'grader' ($gradeSplit -join ' ')
 # reverse the patch and stop rather than commit under someone else's lock.
 if (-not (Test-IntegratorLock $P $Session)) {
     $revLock = Enter-MainTreeLock $P "integrate $($t.id) reverse" 600
-    [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $patch))
+    [void](Invoke-PatchApply $Repo $patch -Reverse)
     $script:appliedPatch = $null
     if ($revLock) { $revLock.Dispose() }
     & git -C $Repo update-index -q --refresh 2>&1 | Out-Null
@@ -951,7 +954,7 @@ $gLines = @(Get-Content -LiteralPath $mainLogPath -ErrorAction SilentlyContinue)
 if ($gcode -ne 0 -and $gcode -ne 8 -and $censusLeaf -and @($gLines | Where-Object { "$_" -match '^FAIL\s+CENSUS-' }).Count) {
     $redLock = Enter-MainTreeLock $P "integrate $($t.id) census baseline" 600
     try {
-        [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $patch))
+        [void](Invoke-PatchApply $Repo $patch -Reverse)
         $cHead = (& git -C $Repo rev-parse HEAD 2>$null | Select-Object -First 1)
         $cDirtyText = (@(& git -C $Repo diff HEAD 2>$null) + @(& git -C $Repo ls-files --others --exclude-standard 2>$null)) -join "`n"
         $cDirty = [BitConverter]::ToString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($cDirtyText))).Replace('-', '')
@@ -959,7 +962,7 @@ if ($gcode -ne 0 -and $gcode -ne 8 -and $censusLeaf -and @($gLines | Where-Objec
         $cFails = @($cOut | Where-Object { $_ -match '^FAIL\s+([^\s:]+)' } | ForEach-Object { $Matches[1] })
         Write-AtomicText $script:deferredCensus.file (@{ head = $cHead; dirtyHash = $cDirty; fails = $cFails; at = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Depth 4)
         if ($cFails.Count) { Add-Decision $P $Session "census baseline on main for $($t.id) (run on red): already red $($cFails -join ',')" }
-        [void](Invoke-Git $Repo @('apply', '--binary', '--whitespace=nowarn', $patch))
+        [void](Invoke-PatchApply $Repo $patch)
     } finally { if ($redLock) { $redLock.Dispose() } }
     $section = ''; $otherRed = $false; $censusNew = 0; $censusFail = 0
     $gLines = @($gLines | ForEach-Object {
@@ -1093,8 +1096,7 @@ if ($gcode -eq 0) {
     # reverse-apply check answers the same question and needs no worktree, which is what lets a worktree be reclaimed
     # once its patch is verified, and what stops a builder on another host reading as evidence gone (kit IN-...-b254).
     # A grader that rewrote one of the patched files during its run fails this, which is the signal it should be.
-    & git -C $Repo apply --check --reverse --binary --whitespace=nowarn $patch 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { $why += 'main does not hold the patch content (something rewrote a patched file)' }
+    if (-not (Invoke-PatchApply $Repo $patch -Reverse -Check)) { $why += 'main does not hold the patch content (something rewrote a patched file)' }
     # The worktree is better evidence when it is still there, because it also catches a builder who edited it AFTER
     # exporting the patch. It is optional: absent evidence is not a defect, so a reclaimed worktree adds no `why`.
     $wt = Get-Field $t 'base', 'worktree'
@@ -1124,7 +1126,7 @@ if ($gcode -eq 0) {
     }
 
     $revLock = Enter-MainTreeLock $P "integrate $($t.id) reverse" 600
-    [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $patch))
+    [void](Invoke-PatchApply $Repo $patch -Reverse)
     $script:appliedPatch = $null
     if ($revLock) { $revLock.Dispose() }
     & git -C $Repo update-index -q --refresh 2>&1 | Out-Null
@@ -1135,7 +1137,7 @@ if ($gcode -eq 0) {
         $prior = @(@($t.history) | Where-Object { "$($_.note)" -like 'integrate: environment failure*' }).Count
         $hit = ("$($envHit[0])").Trim(); if ($hit.Length -gt 160) { $hit = $hit.Substring(0, 160) }
         if ($prior -ge 2) {
-            & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Note "integrate: environment failure 3 times on main, giving up (patch kept): $hit" | Out-Null
+            & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Cause other -Note "integrate: environment failure 3 times on main, giving up (patch kept): $hit" | Out-Null
             "REVERSED $($t.id) (environment, 3 tries)"; exit 0
         }
         & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -Note "integrate: environment failure on main (try $($prior + 1) of 3), patch reversed, task stays built for retry: $hit" | Out-Null
@@ -1148,7 +1150,7 @@ if ($gcode -eq 0) {
     $checkRel = "$(Get-Field $t 'artifacts', 'check')"
     if (-not $why.Count -and $checkRel -and -not (Get-Field $t 'artifacts', 'grader')) {
         $note = "check-suspect: $($redIds -join ',') red on main but PASS in $wt on identical content under the same check; the failing entries are in the builder CHECK $checkRel, which only a builder edits: fix the check so it passes on main (follow the ticket's READ-FIRST line, if any), never the product; patch kept at $($t.artifacts.patch). Main: $fails"
-        & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Note $note | Out-Null
+        & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Cause integrator-reject -Note $note | Out-Null
         Add-Decision $P $Session "check for $($t.id) red on main only ($($redIds -join ',')); row back to ticketed for a builder to fix its check"
         "CHECK-SUSPECT $($t.id)"
     } elseif (-not $why.Count) {
@@ -1157,7 +1159,7 @@ if ($gcode -eq 0) {
         Add-Decision $P $Session ("applied default: {0} | grader red on main only ({1}); same clauses PASS in the worktree on identical content | default: task back to planned for a new grader, verified patch kept for reuse | a clause that cannot pass after git apply (file times, tree-local state) is a grader defect" -f $t.id, ($redIds -join ','))
         "SUSPECT $($t.id)"
     } else {
-        & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Note ("integrate: grader red on main; " + $fails + " (not a grader defect: " + ($why -join '; ') + ")") | Out-Null
+        & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Cause integrator-reject -Note ("integrate: grader red on main; " + $fails + " (not a grader defect: " + ($why -join '; ') + ")") | Out-Null
         "REVERSED $($t.id)"
     }
 }
@@ -1170,7 +1172,7 @@ if ($gcode -eq 0) {
     if ($script:preBatchDir -and $script:appliedPatch -eq $script:preBatchPatch) {
         try { $undo = Undo-BatchApply $script:appliedPatch $script:preBatchDir; if ($undo -ne 'REVERSED') { "BATCH-UNDO $(Split-Path $script:appliedPatch -LeafBase) $undo" } } finally { if ($revLock) { $revLock.Dispose() } }
     } else {
-        try { [void](Invoke-Git $Repo @('apply', '-R', '--binary', '--whitespace=nowarn', $script:appliedPatch)) } finally { if ($revLock) { $revLock.Dispose() } }
+        try { [void](Invoke-PatchApply $Repo $script:appliedPatch -Reverse) } finally { if ($revLock) { $revLock.Dispose() } }
     }
     & git -C $Repo update-index -q --refresh 2>&1 | Out-Null
     Add-Decision $P $Session "integrate $($script:appliedTask): a step after the apply threw, patch reversed, row left built: $err"

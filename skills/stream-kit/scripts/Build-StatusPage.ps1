@@ -201,6 +201,15 @@ if ($model.sessions) {
         $rph = @($model.releases.perHour)
         W ('<div class="tile"><b>' + $rph[-1] + '</b><span>released last hour &middot; per hour, last ' + $model.releases.hours + ' h: ' + ($rph -join ' ') + '</span></div>')
       }
+      # Returns to ticketed by cause (plan change B9): quality rejects apart from harness returns, and the lead time.
+      if ($model.PSObject.Properties['returns'] -and $model.returns) {
+        $pct = { param($v) if ($null -eq $v) { '-' } else { ([math]::Round([double]$v * 100)).ToString() + '%' } }
+        $lt = { param($v) if ($null -eq $v) { '-' } else { [string]$v + ' min' } }
+        $r7 = $model.returns.d7; $r30 = $model.returns.d30
+        W ('<div class="tile"><b>' + (& $pct $r7.qualityRate) + '</b><span>quality rejects / built, 7 d (' + $r7.quality + ' of ' + $r7.built + ') &middot; 30 d ' + (& $pct $r30.qualityRate) + '</span></div>')
+        W ('<div class="tile"><b>' + (& $pct $r7.harnessRate) + '</b><span>harness returns / built, 7 d (' + $r7.harness + ' of ' + $r7.built + ') &middot; 30 d ' + (& $pct $r30.harnessRate) + '</span></div>')
+        W ('<div class="tile"><b>' + (& $lt $r7.leadMedianMinutes) + '</b><span>median ticketed to integrated, 7 d (' + $r7.landed + ' rows) &middot; 30 d ' + (& $lt $r30.leadMedianMinutes) + '</span></div>')
+      }
     }
   }
   W '</div></section>'
@@ -576,6 +585,14 @@ W ('<div class="panel"><h2>Gates waiting (' + $gates.Count + ')</h2>')
 if ($gates.Count -eq 0) { W '<div class="empty">None.</div>' } else {
   W '<ul class="q">'
   foreach ($x in $gates) { W ('<li class="warn">' + (Linkify ([string]$x -replace '^\-\s*','')) + '</li>') }
+  W '</ul>'
+}
+W '</div>'
+$rzh = @(if ($model.owner.PSObject.Properties['redZone']) { $model.owner.redZone })
+W ('<div class="panel"><h2>Red zone, waiting for your release (' + $rzh.Count + ')</h2>')
+if ($rzh.Count -eq 0) { W '<div class="empty">None.</div>' } else {
+  W '<ul class="q">'
+  foreach ($x in $rzh) { W ('<li class="warn">' + (E ([string]$x)) + '</li>') }
   W '</ul>'
 }
 W '</div>'

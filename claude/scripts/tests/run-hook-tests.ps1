@@ -483,6 +483,18 @@ Test-Hook -Name 'dpg: ask    | the reason names the trusted roots (kit item IN-2
     -Json (New-BashJson 'rm -rf C:\Users\agenewe\Documents\stuff') `
     -Expect { param($o) $o -match 'Trusted roots: [^"]*' + [regex]::Escape(($rpW.ToLowerInvariant() -replace '\\', '\\')) }
 
+# An unattended stream runner unit (STREAM_UNIT_OUT set) cannot answer a prompt: the same call is denied with a reason
+# that says how to retry, and a call inside the roots stays silent (kit item IN-20261212072846-0edd).
+Test-Hook -Name 'dpg: deny   | runner unit: outside path is denied, not asked' -ScriptPath $dpg `
+    -Json (New-BashJson 'rm -f /.streams/patches/x.patch') -Env @{ STREAM_UNIT_OUT = 'D:\tmp\unit-result.json' } `
+    -Expect { param($o) $o -match '"permissionDecision":\s*"deny"' -and $o -notmatch '"ask"' -and $o -match 'absolute path under a trusted root' }
+Test-Hook -Name 'dpg: deny   | runner unit: reached through the dispatcher' `
+    -ScriptPath $dispatch -ArgumentList @('-Id', 'destructive-path-guard') `
+    -Json (New-BashJson 'rm -rf C:\Users\agenewe\Documents\stuff') -Env @{ STREAM_UNIT_OUT = 'D:\tmp\unit-result.json' } `
+    -Expect { param($o) $o -match '"permissionDecision":\s*"deny"' }
+Test-Hook -Name 'dpg: silent | runner unit: inside the roots stays silent' -ScriptPath $dpg `
+    -Json (New-BashJson "rm -rf $rpF/speedmerchants/bin") -Env @{ STREAM_UNIT_OUT = 'D:\tmp\unit-result.json' } `
+    -Expect { param($o) $o.Trim() -eq '' }
 Test-Hook -Name 'dpg: malformed stdin is silent' -ScriptPath $dpg -Json 'not json' `
     -Expect { param($o) $o.Trim() -eq '' }
 

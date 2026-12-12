@@ -1,6 +1,8 @@
 Active work, newest first. Full status is in each file. Opened on demand from MEMORY.md (moved out 2026-12-10 to cut startup context).
 
 ## Active work (newest first; full status in each file)
+- **[Hot-fix DLL rebuilt from clean ProductVersion commit lost the uncommitted SourceRecord override; 10M 3b batches hit 9431; rebuilt 657877EA = 2afda518 + bb334352 helper (12/12)](reference_hotfix_dll_must_match_deployed_tree_2026-12-12.md)**
+- [Multi-server TestAuto run = one update job per server; 10M each re-reads 1M metric rows (~100 min), starves end-marker summary; supersede fix committed local 12/12, deploy via matching predeploy hook](reference_multiserver_update_job_pileup_2026-12-12.md)
 - **[Speedy agents = Aisey 26R4 multi-model (12/10): all providers, eval per model, Aisey layout + Speedy style, Q1-Q5 answered; proposal staged SMVMTR1 D:\Laptop\aisey-multimodel for planner](project_speedy_aisey_multimodel_2026-12-10.md)**
 - [CRUD base holds 2,716 leftover `<code>_New` TDATA records = cause of stewardship 8603; fix = rename in crud-base-create (PATCH checked live 200, deployed 12/11 22:06); restore base, move .bak aside, then base-create (12/11)](reference_crud_base_leftover_new_records_2026-12-11.md)
 - [Lab qm guest exec can return another call's reply: nonce + read result file (12/11)](reference_lab_guest_agent_reply_collision_2026-12-11.md)

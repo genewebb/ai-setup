@@ -15,6 +15,7 @@ param(
     [Parameter(Mandatory)] [string] $Session,
     [string] $To = '',
     [string] $Note = '',
+    [string] $Cause = '',
     [object] $Artifacts = @{},
     [object] $Base = @{},
     [string[]] $AddWriteSet = @(),
@@ -24,6 +25,7 @@ param(
 . "$PSScriptRoot\lib\Streams.ps1"
 $P = Get-StreamPaths (Resolve-Path $Repo).Path
 
+if ($Cause -and $Cause -notin $script:TicketCauses) { Write-Output "REFUSED BAD-CAUSE '$Cause': one of $($script:TicketCauses -join ', ')"; exit 2 }
 if ($AddWriteSet.Count -and $Role -notin @('author', 'build')) { Write-Output "REFUSED -AddWriteSet is for the author and build roles only (the plan role uses Revise-Task.ps1)"; exit 2 }
 # <file[,file]> is what this script's own help promises, and a shell hands that over as ONE string, so split it here
 # rather than storing a path that matches nothing (see Expand-PathList).
@@ -73,6 +75,7 @@ $overlap = @()
 $added = @()
 $cascaded = @()
 $builtTree = ''
+$capped = ''
 trap { if ("$_" -like 'TRANSITION-REFUSED*') { Write-Output "$_"; exit 6 } else { break } }
 [void](Invoke-TasksLocked $P $Session {
     param($doc)
@@ -92,7 +95,9 @@ trap { if ("$_" -like 'TRANSITION-REFUSED*') { Write-Output "$_"; exit 6 } else 
         # Inside the tasks lock: the dependsOn walk runs only for a row that shares a new file, over one index built
         # once, because a walk per open row with a fresh index each time held the lock 60-90 s on a 500-row board
         # (kit item IN-20261206042140-3b1e).
-        $others = if ($new.Count) { @($doc.tasks | Where-Object { $_.id -ne $t.id -and $_.state -notin @('integrated', 'done') -and $_.kind -notin @('gate', 'integration') }) } else { @() }
+        # @() around the if: an if whose branch yields an empty array assigns $null, and $null.Count throws under StrictMode
+        # when every given path is already in the write set.
+        $others = @(if ($new.Count) { $doc.tasks | Where-Object { $_.id -ne $t.id -and $_.state -notin @('integrated', 'done') -and $_.kind -notin @('gate', 'integration') } })
         $byIdWs = if ($others.Count) { Get-TaskIndex $doc.tasks } else { $null }
         foreach ($o in $others) {
             $hits = @(foreach ($f in $new) { if (Test-WriteSetOverlap @($f) $o.writeSet) { $f } })
@@ -140,10 +145,20 @@ trap { if ("$_" -like 'TRANSITION-REFUSED*') { Write-Output "$_"; exit 6 } else 
     }
     $from = [string]$t.state
     if ($To) {
-        Set-TaskState $t $To $Role $Session $Note
+        Set-TaskState $t $To $Role $Session $Note $Cause
+        # Third quality reject since the last park: blocked in this same write, claim dropped, patch kept (plan change B3).
+        if ($To -eq 'ticketed' -and $Cause -in $script:QualityCauses) {
+            $rejects = @(Get-QualityRejects $t)
+            if ($rejects.Count -ge $script:QualityRejectCap) {
+                $why = @($rejects | ForEach-Object { $n = if ($_ -is [Collections.IDictionary]) { [string]$_['note'] } else { [string]$_.note }; $c = if ($_ -is [Collections.IDictionary]) { [string]$_['cause'] } else { [string]$_.cause }; "[$c] $n" }) -join ' || '
+                Set-TaskState $t 'blocked' 'quality-cap' $Session "$($script:QualityCapTag): $($rejects.Count) quality rejects; $why"
+                $t.claim = $null
+                $script:capped = $why
+            }
+        }
         # A built row leaving built (REBASE, REVERSED, SUSPECT, a bounce before the apply) tells every building dependent
         # that stacked its patch (lib\Streams.ps1 Add-DependentBounceNotes, 2026-10-18 dependency review F6).
-        $noted = Add-DependentBounceNotes $doc $t $Session $from $To $Note
+        $noted = Add-DependentBounceNotes $doc $t $Session $from ([string]$t.state) $Note
         foreach ($dn in $noted) { $script:cascaded += [string]$dn }
     }
     # Hand-off of a folder delivered in place carries a fingerprint, because there is no patch to carry it: without one
@@ -164,6 +179,13 @@ trap { if ("$_" -like 'TRANSITION-REFUSED*') { Write-Output "$_"; exit 6 } else 
 if ($lost) { Write-Output "CLAIM-LOST $Task (no longer held by $Session)"; exit 3 }
 if ($holdRefused) { Write-Output "REFUSED $Task : $holdRefused"; exit 2 }
 if ($overlap.Count) { $overlap | ForEach-Object { "WRITESET-OVERLAP $_" }; exit 7 }
+if ($capped) {
+    $qLine = "- $(Format-LocalStamp) $($script:QualityCapTag) $Task : $($script:QualityRejectCap) quality rejects, so the row is blocked with its patch kept. Rejects: $capped. Decide: release it for three more tries with Revise-Task.ps1 -Repo <repo> -Session <s> -Task $Task -Release ticketed (or planned for a new ticket), or retire it."
+    if (-not (Test-Path $P.Owner)) { New-Item -ItemType Directory -Path $P.Owner -Force | Out-Null }
+    Add-LineTo $P.Questions $qLine
+    Add-Decision $P $Session "$($script:QualityCapTag) $Task blocked after $($script:QualityRejectCap) quality rejects"
+    "$($script:QualityCapTag) $Task blocked after $($script:QualityRejectCap) quality rejects"
+}
 if ($manifest) { "MANIFEST $manifest" }
 # The builder's ledger line is written here, appended whole, because readers hash the ledger's earlier bytes: a builder
 # that wrote it by hand later fixed it with sed -i, which rewrote the whole file (kit item IN-20261128212914-2f46).

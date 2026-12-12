@@ -4,6 +4,9 @@
 #   questions:<ref>  -> one stream-plan item carrying the answer, so the planner applies the override.
 #   worktree:<ref>   -> Remove-TaskWorktree.ps1 (-Task for a task id, else -Path) when the answer leads with yes,
 #                       remove or ok; any other answer keeps the tree and declines the item.
+#   redzone:<task>   -> the row's redZoneRelease { at, by, note } under the tasks lock when the answer leads with yes,
+#                       release or ok, so Integrate-Patch.ps1 drains the built red-zone row (plan change B2); an
+#                       unknown row or another answer declines the item.
 # Prints one APPLIED <id> <what> or DECLINED <id> <why> line per item, then APPLY-DONE <n>. Exit 0; exit 2 when an
 # item could not be forwarded (it stays taken by -Session, so the next run or the holder retries it).
 param(
@@ -12,16 +15,17 @@ param(
     [switch] $DryRun
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\lib\Streams.ps1"
 $items = @(& "$PSScriptRoot\Get-InboxItems.ps1" -Repo $Repo -Skill owner-answers -Open -Json | ConvertFrom-Json)
 $n = 0; $failed = $false
 foreach ($it in $items) {
     if (-not $it -or -not $it.id) { continue }
-    $m = [regex]::Match([string] $it.ask, '^(questions|gate|worktree):(.+?) => (.+?)(?: key=\S+)?$')
+    $m = [regex]::Match([string] $it.ask, '^(questions|gate|worktree|redzone):(.+?) => (.+?)(?: key=\S+)?$')
     if ($DryRun) { "WOULD-APPLY $($it.id) $($it.ask)"; continue }
     $t = @(& "$PSScriptRoot\Set-InboxItem.ps1" -Repo $Repo -Skill owner-answers -Id $it.id -Status taken -By $Session)
     if ($LASTEXITCODE -ne 0) { "SKIPPED $($it.id) $($t -join ' ')"; continue }
     if (-not $m.Success) {
-        & "$PSScriptRoot\Set-InboxItem.ps1" -Repo $Repo -Skill owner-answers -Id $it.id -Status declined -By $Session -Note "not an owner answer shape (questions|gate|worktree:<ref> => <answer>)" | Out-Null
+        & "$PSScriptRoot\Set-InboxItem.ps1" -Repo $Repo -Skill owner-answers -Id $it.id -Status declined -By $Session -Note "not an owner answer shape (questions|gate|worktree|redzone:<ref> => <answer>)" | Out-Null
         "DECLINED $($it.id) bad shape"; $n++; continue
     }
     $kind = $m.Groups[1].Value; $ref = $m.Groups[2].Value.Trim(); $ans = $m.Groups[3].Value.Trim()
@@ -48,6 +52,29 @@ foreach ($it in $items) {
             $r = @(& "$PSScriptRoot\Remove-TaskWorktree.ps1" @args2 2>&1)
             if ($LASTEXITCODE -ne 0) { "FAILED $($it.id) $($r -join ' ')"; $failed = $true; $skip = $true; break }
             $what = "removed worktree $ref ($(($r | Select-Object -Last 1)))"
+        }
+        'redzone' {
+            if ($ans -notmatch '^(?i)(yes|release|ok)\b') { $why = "answer '$ans' does not release red-zone row $ref; it stays held"; break }
+            $script:rzFound = $false; $script:rzNotHeld = ''
+            $rzRef = $ref; $rzNote = "owner answer $($it.id): $ans"; $rzRepo = (Resolve-Path $Repo).Path
+            [void](Invoke-TasksLocked (Get-StreamPaths (Resolve-Path $Repo).Path) $Session {
+                param($doc)
+                $row = @($doc.tasks | Where-Object { $_.id -eq $rzRef }) | Select-Object -First 1
+                if (-not $row) { return $null }
+                $script:rzFound = $true
+                # A release covers one built patch (Test-RedZoneHeld pins it by hash), so an early answer releases nothing.
+                $hash = Get-RowPatchHash $row $rzRepo
+                if ($row['state'] -ne 'built' -or -not $hash -or -not (Test-RedZoneHeld $row (Get-RedZoneGlobs $rzRepo) $rzRepo)) {
+                    $script:rzNotHeld = "row $rzRef is $($row['state']) and not held in a red zone with a kept patch; nothing to release"
+                    return $null
+                }
+                $row['redZoneRelease'] = [ordered]@{ at = (Get-Now); by = $Session; note = $rzNote; patchHash = $hash }
+                Add-History $row $Session $row['state'] "RED-ZONE released by $rzNote"
+                $doc
+            })
+            if (-not $script:rzFound) { $why = "no row $ref on the board"; break }
+            if ($script:rzNotHeld) { $why = $script:rzNotHeld; break }
+            $what = "released red-zone row $ref"
         }
     }
     # continue inside a switch only leaves the switch, so a failed forward is flagged and skipped here.

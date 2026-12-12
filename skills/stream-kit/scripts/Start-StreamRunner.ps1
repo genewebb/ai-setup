@@ -58,8 +58,9 @@
 # refuses the launch and backs off.
 #
 # Each unit has a wall-clock limit, -UnitTimeoutSeconds (default author 1800, build 5400,
-# integrate 1200, others 1200). A -Live session past it is ended and logged TIMEOUT; -p modes are not timed (they
-# cannot wait on a prompt). A -Live session still running -ResultGraceSeconds (default 120) after it wrote its result
+# integrate 1200, others 1200), in every mode. A session past it is ended with everything it started and logged TIMEOUT,
+# and the claim release note names the limit (owner decision D10, plan change B7). A -p or -Stream unit cannot wait on a
+# prompt, so its limit is never paused. A -Live session still running -ResultGraceSeconds (default 120) after it wrote its result
 # file is ended too and logged RESULT-GRACE, an ok run: its /exit was swallowed, its work is done. Time a live session spends on an open permission prompt does not count: the stream-unit
 # mod writes <result>.waiting.json while one is open, and the runner then retitles its tab '<tab> - NEEDS YOU', rings
 # the bell, sets its state to 'waiting on owner' and files an ESCALATE line in owner\permission-prompts.md, never owner\questions.md (re-written RESOLVED
@@ -914,7 +915,7 @@ function Invoke-PreStageGuarded([string] $Session) {
         # A release that throws leaves the row building under a dead claim until the watchdog's limit, so the error is
         # shown and the release tried once more (kit item IN-20261125024250-04c6).
         foreach ($try in 1..2) {
-            try { foreach ($f in @(Clear-SessionClaims $P $Session $runnerId "released by the runner: pre-stage of $Session failed")) { $lines.Add("RELEASED $f") }; break }
+            try { foreach ($f in @(Clear-SessionClaims $P $Session $runnerId "released by the runner: pre-stage of $Session failed" 'prestage-failed')) { $lines.Add("RELEASED $f") }; break }
             catch {
                 $lines.Add("RELEASE-FAILED $Session (try $try of 2) : $(("$_" -split "`n")[0])")
                 if ($try -lt 2) { Start-Sleep -Milliseconds (Get-Random -Minimum 500 -Maximum 3000) }
@@ -929,7 +930,7 @@ function Invoke-PreStageGuarded([string] $Session) {
     # build limit (kit item IN-20261208000200-3ca2). A path that already released (the RED bounce) frees nothing here.
     if (-not $ps.packet -and $ps.task) {
         foreach ($try in 1..2) {
-            try { foreach ($f in @(Clear-SessionClaims $P $Session $runnerId "released by the runner: pre-stage of $Session launched no unit")) { $lines.Add("RELEASED $f") }; break }
+            try { foreach ($f in @(Clear-SessionClaims $P $Session $runnerId "released by the runner: pre-stage of $Session launched no unit" 'prestage-failed')) { $lines.Add("RELEASED $f") }; break }
             catch {
                 $lines.Add("RELEASE-FAILED $Session (try $try of 2) : $(("$_" -split "`n")[0])")
                 if ($try -lt 2) { Start-Sleep -Milliseconds (Get-Random -Minimum 500 -Maximum 3000) }
@@ -1341,6 +1342,51 @@ function Exit-OwnerWait([string] $Session, [string] $Token, [string] $How) {
             if ($hit) { Write-AtomicText $P.Prompts (($lines -join "`n") + "`n") }
         }
     } catch { }
+}
+
+# Runs one -p or -Stream unit as a child process with its output read line by line, so the unit limit holds here too
+# (owner decision D10, plan change B7). Returns @{ Code; Lines }: Code is the exit code, or 'TIMEOUT' after the child
+# and everything it started were ended at $UnitTimeoutSeconds. The result hashtable is the last pipeline object: under -Stream
+# each event line is written to the pipeline first, as it arrives, so the caller passes it on live and keeps the
+# hashtable. stderr lines follow stdout's in Lines, since the two pipes are read apart.
+function Invoke-PrintUnit([string] $Claude, [string[]] $CliArgs) {
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    if ($Claude -like '*.ps1') {
+        $psi.FileName = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
+        foreach ($a in @('-NoProfile', '-File', $Claude)) { $psi.ArgumentList.Add($a) }
+    } else { $psi.FileName = $Claude }
+    foreach ($a in $CliArgs) { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.WorkingDirectory = $Repo
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false); $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    $lines = [Collections.Generic.List[string]]::new()
+    $proc = [Diagnostics.Process]::Start($psi)
+    $state.unitPid = $proc.Id; Write-RunnerState $state
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $limitMs = [long]$UnitTimeoutSeconds * 1000
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $code = $null
+    $read = $proc.StandardOutput.ReadLineAsync()
+    while ($true) {
+        $left = $limitMs - $clock.ElapsedMilliseconds
+        if ($left -le 0) { $code = 'TIMEOUT'; break }
+        if (-not $read.Wait([int][Math]::Min($left, 1000))) { continue }
+        $l = $read.Result
+        if ($null -eq $l) { break }
+        $lines.Add($l)
+        if ($Stream -and $l -match '^\s*\{') { try { $ev = $l | ConvertFrom-Json -ErrorAction Stop; Format-StreamEvent $ev } catch { } }
+        $read = $proc.StandardOutput.ReadLineAsync()
+    }
+    if ($code -eq 'TIMEOUT') {
+        try { $proc.Kill($true) } catch { }
+        [void]$proc.WaitForExit(15000)
+    } else {
+        $proc.WaitForExit()
+        $code = $proc.ExitCode
+    }
+    if ($errTask.Wait(5000)) { foreach ($e in ($errTask.Result -split "`r?`n")) { if ($e) { $lines.Add($e) } } }
+    @{ Code = $code; Lines = $lines }
 }
 
 # Starts the interactive session in this console (no new window, no redirection: it draws its own UI here) and waits
@@ -1858,20 +1904,10 @@ while ($true) {
                 $failed = $true
             }
         } else {
-            Push-Location $Repo
-            try {
-                $events = Join-Path $logDir "$stamp-$session.jsonl"
-                $lines = [Collections.Generic.List[string]]::new()
-                $run = if ($claude -like '*.ps1') { { & pwsh -NoProfile -File $claude @cliArgs 2>&1 } } else { { & $claude @cliArgs 2>&1 } }
-                & $run | ForEach-Object {
-                    $l = [string]$_
-                    $lines.Add($l)
-                    if ($Stream -and $l -match '^\s*\{') {
-                        try { $ev = $l | ConvertFrom-Json -ErrorAction Stop; Format-StreamEvent $ev } catch { }
-                    }
-                }
-                $code = $LASTEXITCODE
-            } finally { Pop-Location }
+            $events = Join-Path $logDir "$stamp-$session.jsonl"
+            $pr = $null
+            Invoke-PrintUnit $claude $cliArgs | ForEach-Object { if ($_ -is [hashtable] -and $_.ContainsKey('Lines')) { $pr = $_ } else { $_ } }
+            $code = $pr.Code; $lines = $pr.Lines
             $raw = $lines -join "`n"
             if ($Stream) {
                 Set-Content -LiteralPath $events -Value $raw -Encoding utf8
@@ -1882,7 +1918,11 @@ while ($true) {
                 Set-Content -LiteralPath $out -Value $raw -Encoding utf8
                 $res = ConvertFrom-RunnerOutput $raw
             }
-            if (-not $res) { $text = $raw; $failed = $true }
+            if ($code -eq 'TIMEOUT') {
+                # As under -Live: a unit that printed its result before the limit did its work; only its exit was late.
+                $text = "TIMEOUT the session passed its $UnitTimeoutSeconds s limit and was ended"
+                if (-not $res) { Set-Content -LiteralPath $out -Value ($raw + "`n" + $text) -Encoding utf8; $failed = $true }
+            } elseif (-not $res) { $text = $raw; $failed = $true }
         }
         } finally {
             Clear-LaunchConfig
@@ -1892,7 +1932,7 @@ while ($true) {
                 catch { "$(Get-TabNow) HARVEST-FAILED $($packet.task) : $_ (the watchdog harvests the tree under its quiet period)" }
             }
             try {
-                $freed = @(Clear-SessionClaims $P $session $runnerId "released by the runner: unit $session exited ($(if ($null -eq $code) { 'interrupted' } else { $code }))")
+                $freed = @(Clear-SessionClaims $P $session $runnerId "released by the runner: unit $session exited ($(if ($null -eq $code) { 'interrupted' } elseif ("$code" -eq 'TIMEOUT') { "TIMEOUT: the $UnitTimeoutSeconds s unit limit" } else { $code }))" $(if ("$code" -in @('TIMEOUT', 'USAGE-LIMIT')) { 'capacity-limit' } else { 'stale-claim' }))
                 if ($freed.Count) { "$(Get-TabNow) RELEASED $($freed -join ', '): claim(s) unit $session left" }
             } catch { "$(Get-TabNow) RELEASE-FAILED $session : $_ (the watchdog frees it once the claim is stale)" }
             # A work unit's session never comes back, so an inbox item it still holds is re-opened now with a progress

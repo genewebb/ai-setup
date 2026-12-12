@@ -75,6 +75,7 @@ param(
 . "$PSScriptRoot\lib\Streams.ps1"
 . "$PSScriptRoot\lib\Board.ps1"
 $P = Get-StreamPaths (Resolve-Path $Repo).Path
+$redZones = @(Get-RedZoneGlobs (Resolve-Path $Repo).Path)
 
 if ($File) { $in = Get-Content -Raw $File | ConvertFrom-Json -AsHashtable -Depth 20 }
 elseif ($Task) {
@@ -104,6 +105,8 @@ trap { if ("$_" -like 'TRANSITION-REFUSED*') { "REFUSED $_"; exit 2 } else { bre
         if ($add.Count -or $rem.Count) {
             $t.writeSet = @(@($t.writeSet | Where-Object { (ConvertTo-RepoRel $_) -notin $rem }) + $add | Select-Object -Unique)
             if ($add.Count) { $parts += "ws +$($add -join ', +')" }; if ($rem.Count) { $parts += "ws -$($rem -join ', -')" }
+            $rzHit = @(Set-RowRedZone $t $redZones $Session)
+            if ($rzHit.Count) { $parts += "red zone $($rzHit -join ', ')" }
         }
         $ad = @(Arr $e 'addDependsOn'); $rd = @(Arr $e 'removeDependsOn')
         # The same deadlock Add-Tasks.ps1 refuses at creation, refused when an EDIT creates it: a non-gate row that
@@ -277,7 +280,7 @@ trap { if ("$_" -like 'TRANSITION-REFUSED*') { "REFUSED $_"; exit 2 } else { bre
             $t.claim = $null
             $to = 'planned'
         }
-        if ($to) { Set-TaskState $t $to 'plan' $Session $why; $report.Add("REVISED $($t.id) -> $to ($($parts -join '; '))") }
+        if ($to) { Set-TaskState $t $to 'plan' $Session $why 'plan-revise'; $report.Add("REVISED $($t.id) -> $to ($($parts -join '; '))") }
         else { Add-History $t $Session $t.state $why; $report.Add("REVISED $($t.id) [$($t.state)$(if ($t.state -eq 'blocked') { ', kept blocked' })] ($($parts -join '; '))") }
     }
     if ($problems.Count) { return $null }

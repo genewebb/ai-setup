@@ -33,7 +33,7 @@ $focus = Get-FocusGroup $doc
 $head = Get-Content -Raw (Join-Path $PSScriptRoot 'status-page-head.html')
 $b = [Text.StringBuilder]::new()
 [void]$b.Append($head.TrimEnd().Replace('<title>Speedy Pit Wall</title>', '<title>Speedy Priority</title>'))
-[void]$b.Append('<style>tr.stale td{background:var(--warn-bg)}tr.blocked td{background:color-mix(in srgb,var(--blocked) 12%,transparent)}tr.gated td.id{color:var(--accent)}td.stage{min-width:120px;font-size:12px}td.stage b{display:block;font-weight:600}td.stage span{color:var(--muted)}.ms{display:flex;flex-wrap:wrap;gap:8px}.ms .chip.on{border-color:var(--integrated);color:var(--integrated)}</style>')
+[void]$b.Append('<style>tr.stale td{background:var(--warn-bg)}tr.blocked td{background:color-mix(in srgb,var(--blocked) 12%,transparent)}tr.gated td.id{color:var(--accent)}td.stage{min-width:120px;font-size:12px}td.stage b{display:block;font-weight:600}td.stage span{color:var(--muted)}tr.frozen-line td{border-top:2px solid var(--muted);color:var(--muted);font-weight:600;padding-top:10px}tr.frozen td{opacity:.55}tr.frozen.inflight td{opacity:1}.ms{display:flex;flex-wrap:wrap;gap:8px}.ms .chip.on{border-color:var(--integrated);color:var(--integrated)}</style>')
 if (-not $focus) {
     [void]$b.Append('<header><h1>Speedy priority</h1></header><p class="empty">Every group is closed.</p></div></body></html>')
     Write-AtomicText $Out $b.ToString(); "PRIORITY-PAGE $Out (no focus group)"; exit 0
@@ -51,6 +51,12 @@ foreach ($fg in @((Get-FocusGroups $doc $P).groups)) {
 }
 $byId = @{}; foreach ($t in $doc.tasks) { $byId[[string]$t.id] = $t }
 $rows = @($doc.tasks | Where-Object { $own.Contains([string]$_.id) -or ($set.Contains([string]$_.id) -and $_.state -notin @('integrated', 'done')) })
+# An owner-frozen group (config focus.frozen) can stay listed in focus.groups, but no role claims or lands its rows, so
+# its open rows go below a divider and every header count, the spend and the owner queue read the rows above it only.
+# A frozen row already building still finishes: it is marked in flight. A frozen group's landed rows are left out.
+$frozenG = Get-FrozenGroups $P
+$frozenRows = @($rows | Where-Object { $frozenG.Contains([string]$_.group) -and $_.state -notin @('integrated', 'done') })
+$rows = @($rows | Where-Object { -not $frozenG.Contains([string]$_.group) })
 
 # ---- milestones (recorded on the activation record, first time reached) ----
 $act = Update-ActivationMilestones $P $doc $focus
@@ -81,12 +87,15 @@ $erank = Get-EffectiveGroupRank $doc (Get-PriorityRankMap $doc $P)
 $boardOrder = @{}; $o = 0; foreach ($x in $doc.tasks) { $boardOrder[[string]$x.id] = ++$o }
 function Get-LastAt($t, [string] $To) { $h = @($t.history | Where-Object { $_ -and $_.to -eq $To -and $_.at } | Select-Object -Last 1); if ($h.Count) { [string]$h[0].at } else { '' } }
 function Get-LastBy($t, [string] $To) { $h = @($t.history | Where-Object { $_ -and $_.to -eq $To } | Select-Object -Last 1); if ($h.Count) { [string]$h[0].by } else { '' } }
-$open = @($rows | Where-Object { $_.state -notin @('integrated', 'done') } | Sort-Object `
+$claimSort = @(
+
     @{ e = { [int]($_.Contains('origin') -and $_['origin'] -eq 'integration') }; Descending = $true },
     @{ e = { $erank[[string]$_.id].rank }; Descending = $false },
     @{ e = { [int](Test-ReadyWhenTicketed $doc $_) }; Descending = $true },
     @{ e = { $chain[[string]$_.id] }; Descending = $true },
     @{ e = { $boardOrder[[string]$_.id] }; Descending = $false })
+$open = @($rows | Where-Object { $_.state -notin @('integrated', 'done') } | Sort-Object $claimSort)
+$frozenRows = @($frozenRows | Sort-Object $claimSort)
 $landed = @($rows | Where-Object { $_.state -in @('integrated', 'done') -and -not (Test-Retired $_) } | Sort-Object { Get-LastAt $_ 'integrated' })
 
 # ---- Tier 2 test state ----
@@ -107,9 +116,16 @@ function Stage([string] $state, [string] $by, $usd) {
 $wsBlocked = @{}
 $tb = [Text.StringBuilder]::new()
 [void]$tb.Append('<div class="scroll"><table><tr><th>#</th><th>id</th><th>group</th><th>title</th><th>depends on</th><th>Author</th><th>Build</th><th>Integrate</th><th>Test</th><th>est min</th><th>actual min</th><th>$</th></tr>')
-$i = 0
-foreach ($t in @($open) + @($landed)) {
-    $i++; $id = [string]$t.id
+$i = 0; $below = $false
+$frozenMark = '--frozen-line--'
+foreach ($t in @($open) + @($landed) + $(if ($frozenRows.Count) { @($frozenMark) + @($frozenRows) } else { @() })) {
+    if ($t -is [string] -and $t -eq $frozenMark) {
+        $fgs = @($frozenRows | ForEach-Object { [string]$_.group } | Select-Object -Unique)
+        [void]$tb.Append("<tr class=`"frozen-line`"><td colspan=`"12`">below the line: frozen, the owner holds group $(Enc ($fgs -join ', ')) &middot; $($frozenRows.Count) open row(s), none claimed or landed until the owner releases the group</td></tr>")
+        $below = $true; continue
+    }
+    if (-not $below) { $i++ }
+    $id = [string]$t.id
     $tr = $taskRole[$id]; $rc = { param($r) if ($tr -is [Collections.IDictionary] -and $tr.Contains($r)) { $tr[$r] } else { $null } }
     $last = (Get-LastNote $t)
     $cls = @()
@@ -117,10 +133,12 @@ foreach ($t in @($open) + @($landed)) {
     $cause = ''
     if ($t.state -eq 'blocked') { $cls += 'blocked'; $cause = Get-BlockCause $t; if ($cause -eq 'write set') { $wsBlocked[[string]$t.group] = 1 + [int]$wsBlocked[[string]$t.group] } }
     if ($t.kind -eq 'gate' -and $t.state -ne 'done') { $cls += 'gated' }
+    if ($below) { $cls += 'frozen' }
     $claim = $t.claim
     $aState = switch ($t.state) { 'planned' { if ($claim -and $claim.role -eq 'author') { 'authoring' } elseif (($last -match '(^|-- )STALE: ')) { 'stale' } else { 'planned' } } 'blocked' { "blocked: $cause" } default { 'ticketed' } }
     $aBy = if ($claim -and $claim.role -eq 'author') { [string]$claim.session } else { Get-LastBy $t 'ticketed' }
     $bState = switch ($t.state) { 'building' { 'building' } { $_ -in @('built', 'integrated', 'done') } { 'built' } default { '-' } }
+    if ($below -and $t.state -eq 'building') { $bState = 'building: in flight'; $cls += 'inflight' }
     $bBy = if ($t.state -eq 'building' -and $claim) { [string]$claim.session } else { Get-LastBy $t 'built' }
     $iState = if ($t.state -in @('integrated', 'done')) { $t.state } else { '-' }
     $iBy = Get-LastBy $t 'integrated'
@@ -129,7 +147,7 @@ foreach ($t in @($open) + @($landed)) {
     $bs = Get-LastAt $t 'building'; $bd = Get-LastAt $t 'built'
     $actual = if ($bs -and $bd) { [int]((ConvertTo-UtcTime $bd) - (ConvertTo-UtcTime $bs)).TotalMinutes } else { '' }
     $usd = if ($taskUsd.Contains($id)) { Money ([double]$taskUsd[$id]) } else { '' }
-    [void]$tb.Append("<tr class=`"$($cls -join ' ')`"><td class=`"num`">$i</td><td class=`"id`">$(Enc $id)</td><td>$(Enc ([string]$t.group))</td><td class=`"note`">$(Enc ([string]$t.title))</td><td class=`"id`">$(Enc ((@($t.dependsOn) | Where-Object { $_ }) -join ', '))</td>")
+    [void]$tb.Append("<tr class=`"$($cls -join ' ')`"><td class=`"num`">$(if ($below) { '-' } else { $i })</td><td class=`"id`">$(Enc $id)</td><td>$(Enc ([string]$t.group))</td><td class=`"note`">$(Enc ([string]$t.title))</td><td class=`"id`">$(Enc ((@($t.dependsOn) | Where-Object { $_ }) -join ', '))</td>")
     [void]$tb.Append((Stage $aState $aBy (& $rc 'author'))); [void]$tb.Append((Stage $bState $bBy (& $rc 'build'))); [void]$tb.Append((Stage $iState $iBy (& $rc 'integrate')))
     [void]$tb.Append("<td class=`"stage`">$(Enc $test)</td><td class=`"num`">$($t.estMinutes)</td><td class=`"num`">$actual</td><td class=`"num`">$usd</td></tr>")
 }
@@ -138,7 +156,7 @@ if (-not $i) { [void]$tb.Append('<tr><td colspan="12" class="empty">the focus se
 
 # ---- page ----
 $at = Format-LocalStamp
-[void]$b.Append("<header><h1>Speedy priority &middot; focus $(Enc $focus)</h1><div class=`"meta`">$(Enc $at) &middot; $($rows.Count) rows in the focus set</div></header>")
+[void]$b.Append("<header><h1>Speedy priority &middot; focus $(Enc $focus)</h1><div class=`"meta`">$(Enc $at) &middot; $($rows.Count) rows in the focus set$(if ($frozenRows.Count) { " &middot; $($frozenRows.Count) frozen below the line" })</div></header>")
 [void]$b.Append('<section><div class="ms">')
 foreach ($k in 'M1', 'M2', 'M3') {
     $label = @{ M1 = 'Authored'; M2 = 'Claimable'; M3 = 'Integrator-ready' }[$k]
@@ -195,5 +213,5 @@ if ($mirror) {
         if ($u -match 'status\.html$') { Write-AtomicText $pu ($u -replace 'status\.html$', 'priority.html') }
     }
 }
-"PRIORITY-PAGE $Out focus $focus rows $($rows.Count) M1 $($ms.M1) M2 $($ms.M2) M3 $($ms.M3)"
+"PRIORITY-PAGE $Out focus $focus rows $($rows.Count) M1 $($ms.M1) M2 $($ms.M2) M3 $($ms.M3) frozen $($frozenRows.Count)"
 exit 0

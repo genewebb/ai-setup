@@ -77,7 +77,7 @@ $endedUnits = Get-EndedRunnerSessions $P
             $age = ((Get-Date).ToUniversalTime() - [datetime]::Parse($since.at, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal)).TotalMinutes
             if ($age -lt $script:ClaimLimitMinutes.build) { continue }
             $why = "orphaned: building since $($since.at) ($([int]$age) min) with no claim, set by $($since.by)"
-            Set-TaskState $t 'ticketed' 'status' $Session $why
+            Set-TaskState $t 'ticketed' 'status' $Session $why 'stale-claim'
             if ($t.ContainsKey('base') -and $t.base -and $t.base.worktree) { Add-LineTo $P.Worktrees ("- {0} | {1} | {2} | abandoned (orphaned, no claim)" -f $t.id, $t.base.worktree, (Get-Now)) }
             $acts.Add("FREED $($t.id): $why")
             continue

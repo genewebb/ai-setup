@@ -1416,6 +1416,25 @@ try {
     Case 'a frozen group''s ticketed row is never claimed by a builder' ("$efb" -eq 'NONE') "$efb"
     $eft = & "$S\Claim-Task.ps1" -Repo $efr -Role author -Session author-fz9 -Task E2.X 2>&1; $eftCode = $LASTEXITCODE
     Case 'Claim-Task -Task refuses a row of a frozen group' ($eftCode -eq 2 -and "$eft" -match 'REFUSED-TASK E2\.X : frozen') "$eftCode $eft"
+    # WRITE-SET CLASH AT BUILD CLAIM (plan change B6, kit item IN-20261212013338-73d7): a write set revised after planning
+    # can overlap a row now building; the build sort skips such a ticketed row and -Task refuses it, naming the row.
+    $wcr = Join-Path $Scratch 'clashrepo'
+    New-Item -ItemType Directory -Path $wcr -Force | Out-Null
+    git -C $wcr init -q -b main; git -C $wcr config user.email t@t; git -C $wcr config user.name t; Grant-GitPolicy $wcr
+    Set-Content (Join-Path $wcr 'x.txt') 'x'; git -C $wcr add -A; git -C $wcr commit -q -m base
+    & "$S\Init-Streams.ps1" -Repo $wcr | Out-Null
+    $wcA = CTask 'W1.A' 'W1' 'ticketed' 5 @() ''; $wcA.writeSet = @('shared.txt', 'W1.A.txt')
+    $wcB = CTask 'W1.B' 'W1' 'building' 5 @() ''; $wcB.writeSet = @('shared.txt')
+    $wcB.claim = @{ session = 'build-wc0'; role = 'build'; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); beat = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    $wcC = CTask 'W1.C' 'W1' 'ticketed' 9 @() ''
+    @{ groups = @(@{ id = 'W1'; name = 'clash'; state = 'released'; origin = 'plan'; scope = @{ include = @('FEAT-W1') } }); tasks = @($wcA, $wcB, $wcC) } |
+        ConvertTo-Json -Depth 20 | Set-Content (Join-Path $wcr '.streams\tasks.json') -Encoding utf8
+    $wc1 = & "$S\Claim-Task.ps1" -Repo $wcr -Role build -Session build-wc1
+    $wc1id = if ("$wc1" -eq 'NONE') { 'NONE' } else { (($wc1 -join "`n") | ConvertFrom-Json).id }
+    $wc2 = & "$S\Claim-Task.ps1" -Repo $wcr -Role build -Session build-wc2
+    Case 'the build sort skips a ticketed row whose write set a building row writes' ($wc1id -eq 'W1.C' -and "$wc2" -eq 'NONE') "$wc1id / $wc2"
+    $wct = & "$S\Claim-Task.ps1" -Repo $wcr -Role build -Session build-wc3 -Task W1.A 2>&1; $wctCode = $LASTEXITCODE
+    Case 'Claim-Task -Task refuses a write-set clash with a building row and names it' ($wctCode -eq 2 -and "$wct" -match 'REFUSED-TASK W1\.A : write-set-clash, row\(s\) W1\.B now building') "$wctCode $wct"
     # A fix on a frozen row's file never JOINS it (kit item IN-20261122115223-b907): nobody claims that row, so the fix
     # would never land. The fix is its own row and the frozen row is ordered after it; a focus row still takes the join.
     # A fix joins only a row a builder can take now (kit item IN-20261125002755-7710): E1.B is made a claimable ticketed
@@ -2722,6 +2741,69 @@ try { Get-Task $doc 'G1.T5' | Out-Null; 'DUP found' } catch { 'DUP throws' }
     $rchOut = @(pwsh -NoProfile -Command ". '$(Join-Path $S 'lib\Streams.ps1')'; `$a = Get-RunnerCodeHash '$rch'; `$b = Get-RunnerCodeHash '$rch'; Add-Content '$(Join-Path $rch 'lib\Inbox.ps1')' '# edit'; `$c = Get-RunnerCodeHash '$rch'; Add-Content '$(Join-Path $rch 'Start-StreamRunner.ps1')' '# edit'; `$d = Get-RunnerCodeHash '$rch'; ""SAME `$(`$a -eq `$b) LIB `$(`$a -ne `$c) RUNNER `$(`$c -ne `$d) LEN `$(`$a.Length)""" 2>&1)
     $rchTxt = $rchOut -join ' | '
     Case 'Get-RunnerCodeHash is stable for unchanged files and changes when a lib file or the runner script changes' ($rchTxt -match 'SAME True LIB True RUNNER True LEN 64') $rchTxt
+    # Returns by cause (plan change B9): quality rejects apart from harness returns, per built row, and the lead time.
+    & {
+        . "$S\lib\Streams.ps1"
+        $rrNow = [datetime]::new(2026, 12, 11, 12, 0, 0, [DateTimeKind]::Utc)
+        $iso = { param($d) $rrNow.AddDays(-$d).ToString('o') }
+        $rrDoc = [pscustomobject]@{ tasks = @(
+            [pscustomobject]@{ id = 'R.1'; history = @(
+                [pscustomobject]@{ at = (& $iso 3); to = 'ticketed' }, [pscustomobject]@{ at = (& $iso 2.9); to = 'built' },
+                [pscustomobject]@{ at = (& $iso 2.8); to = 'ticketed'; cause = 'verifier-fail' }, [pscustomobject]@{ at = (& $iso 2.7); to = 'built' },
+                [pscustomobject]@{ at = (& $iso 2.5); to = 'integrated' }) },
+            [pscustomobject]@{ id = 'R.2'; history = @(
+                [pscustomobject]@{ at = (& $iso 20); to = 'ticketed' }, [pscustomobject]@{ at = (& $iso 1); to = 'built' },
+                [pscustomobject]@{ at = (& $iso 0.5); to = 'ticketed'; cause = 'stale-claim' }) },
+            [pscustomobject]@{ id = 'R.3'; history = @(
+                [pscustomobject]@{ at = (& $iso 25); to = 'built' }, [pscustomobject]@{ at = (& $iso 24); to = 'ticketed'; cause = 'integrator-reject' }) }) }
+        $rr = Get-ReturnRates $rrDoc @(7, 30) $rrNow
+        $r7 = $rr.d7; $r30 = $rr.d30
+        Case 'returns: quality and harness returns per built row and median ticketed-to-integrated minutes, 7 and 30 days' ($r7.built -eq 3 -and $r7.quality -eq 1 -and $r7.harness -eq 1 -and $r7.qualityRate -eq 0.333 -and $r7.leadMedianMinutes -eq 720 -and $r7.landed -eq 1 -and $r30.built -eq 4 -and $r30.quality -eq 2 -and $r30.qualityRate -eq 0.5 -and $r30.harnessRate -eq 0.25) ($rr | ConvertTo-Json -Depth 3 -Compress)
+        $rr0 = Get-ReturnRates ([pscustomobject]@{ tasks = @() }) @(7) $rrNow
+        Case 'returns: an empty window reads no rate, not zero' ($null -eq $rr0.d7.qualityRate -and $null -eq $rr0.d7.leadMedianMinutes) ($rr0 | ConvertTo-Json -Compress)
+        $bad = try { Resolve-TicketCause 'built' 'ticketed' 'nope'; 'no-throw' } catch { "$_" }
+        Case 'returns: a cause outside the list is refused, a return with none reads other' ($bad -match 'BAD-CAUSE' -and (Resolve-TicketCause 'built' 'ticketed' '') -eq 'other' -and (Resolve-TicketCause 'planned' 'ticketed' '') -eq '') $bad
+        # The cause reaches history through the one state writer, and Update-Task refuses a bad one before any write.
+        $stRow = [pscustomobject]@{ id = 'R.9'; state = 'building'; history = @() }
+        Set-TaskState $stRow 'ticketed' 'build' 'build-r9' 'verifier refuted' 'verifier-fail'
+        $stRow2 = [pscustomobject]@{ id = 'R.10'; state = 'built'; history = @() }
+        Set-TaskState $stRow2 'ticketed' 'integrate' 'int-r10' 'rebase'
+        $stCause = "$($stRow.history[-1].cause)|$($stRow2.history[-1].cause)"
+        Case 'returns: Set-TaskState writes the named cause on the history entry, other when a return names none' ($stCause -eq 'verifier-fail|other') $stCause
+        $utOut = @(& "$S\Update-Task.ps1" -Repo $repo -Task 'R.none' -Role build -Session 'build-r9' -To ticketed -Cause 'nope' 2>&1); $utCode = $LASTEXITCODE
+        Case 'returns: Update-Task refuses a cause outside the list, exit 2, before reading the board' ($utCode -eq 2 -and ($utOut -join ' ') -match 'REFUSED BAD-CAUSE') "exit $utCode out: $($utOut -join ' / ')"
+    }
+
+    # --- quality cap (plan change B3): the third quality reject parks a row; harness returns never count ---
+    & {
+        $qrepo = Join-Path $Scratch 'qcap'; New-Item -ItemType Directory $qrepo -Force | Out-Null
+        git -C $qrepo init -q; git -C $qrepo config user.email t@t; git -C $qrepo config user.name t
+        Set-Content (Join-Path $qrepo 'a.txt') 'a0'; Set-Content (Join-Path $qrepo 'b.txt') 'b0'
+        git -C $qrepo add -A; git -C $qrepo commit -q -m base
+        & "$S\Init-Streams.ps1" -Repo $qrepo | Out-Null
+        $qplan = @{ groups = @(@{ id = 'Q1'; name = 'Q'; state = 'released'; scope = @{ include = @('FEAT-X') }; origin = 'plan' })
+            tasks = @(
+                @{ id = 'Q1.T1'; group = 'Q1'; title = 'h'; why = @('AC-1'); kind = 'code'; writeSet = @('a.txt'); dependsOn = @(); estMinutes = 5 }
+                @{ id = 'Q1.T2'; group = 'Q1'; title = 'q'; why = @('AC-2'); kind = 'code'; writeSet = @('b.txt'); dependsOn = @(); estMinutes = 5 }) }
+        $qpf = Join-Path $Scratch 'qcap-plan.json'; $qplan | ConvertTo-Json -Depth 10 | Set-Content $qpf
+        & "$S\Add-Tasks.ps1" -Repo $qrepo -Role plan -Session plan-1 -File $qpf | Out-Null
+        $qtf = Join-Path $qrepo '.streams\tasks.json'
+        $qBuilt = { param($id) $d = Get-Content -Raw $qtf | ConvertFrom-Json -AsHashtable; ($d.tasks | Where-Object { $_.id -eq $id }).state = 'built'; $d | ConvertTo-Json -Depth 30 | Set-Content $qtf }
+        $qState = { param($id) [string]((Get-Content -Raw $qtf | ConvertFrom-Json).tasks | Where-Object { $_.id -eq $id }).state }
+        foreach ($c in @('base-moved', 'salvage', 'stale-claim', 'other')) { & $qBuilt 'Q1.T1'; & "$S\Update-Task.ps1" -Repo $qrepo -Task Q1.T1 -Role integrate -Session int-q -To ticketed -Cause $c -Note "harness $c" | Out-Null }
+        $q1 = & $qState 'Q1.T1'
+        Case 'quality cap: four harness returns leave the row ticketed' ($q1 -eq 'ticketed') $q1
+        $qOut = @()
+        foreach ($n in 1..3) { & $qBuilt 'Q1.T2'; $qOut = @(& "$S\Update-Task.ps1" -Repo $qrepo -Task Q1.T2 -Role integrate -Session int-q -To ticketed -Cause integrator-reject -Note "red $n") }
+        $q2 = & $qState 'Q1.T2'
+        Case 'quality cap: the third quality reject parks the row blocked and says so' ($q2 -eq 'blocked' -and ($qOut -join ' ') -match 'QUALITY-CAP Q1\.T2') "$q2 / $($qOut -join ' | ')"
+        $qq = [IO.File]::ReadAllText((Join-Path $qrepo '.streams\owner\questions.md'))
+        Case 'quality cap: one owner question names the row and carries every reject note' (([regex]::Matches($qq, 'QUALITY-CAP Q1\.T2')).Count -eq 1 -and $qq.Contains('red 1') -and $qq.Contains('red 3')) $qq
+        & "$S\Revise-Task.ps1" -Repo $qrepo -Session plan-1 -Task Q1.T2 -Release ticketed -Note 'owner: try again' | Out-Null
+        & $qBuilt 'Q1.T2'; & "$S\Update-Task.ps1" -Repo $qrepo -Task Q1.T2 -Role integrate -Session int-q -To ticketed -Cause integrator-reject -Note 'red 4' | Out-Null
+        $q3 = & $qState 'Q1.T2'
+        Case 'quality cap: a released row gets three more tries (the reject after a release stays ticketed)' ($q3 -eq 'ticketed') $q3
+    }
 } catch {
     "FAIL harness: $_ at $($_.InvocationInfo.PositionMessage)`n$($_.ScriptStackTrace)"; $fails++
 } finally {

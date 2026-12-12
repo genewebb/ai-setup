@@ -25,6 +25,6 @@ Copy-Item -LiteralPath $patch -Destination $keep
 
 $check = & git -C $Worktree apply --check --binary --whitespace=nowarn $patch 2>&1
 if ($LASTEXITCODE -ne 0) { "CONFLICT $(($check | Select-Object -First 3) -join ' | ')"; exit 2 }
-[void](Invoke-Git $Worktree @('apply', '--binary', '--whitespace=nowarn', $patch))
+[void](Invoke-PatchApply $Worktree $patch)
 "APPLIED $keep"
 exit 0

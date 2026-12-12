@@ -206,6 +206,7 @@ try {
     $o = & "$S\Integrate-Patch.ps1" -Repo $r2 -Session integ-1 -Task G1.C
     $tc = T $r2 'G1.C'
     Case 'real defect is REVERSED' ("$o" -eq 'REVERSED G1.C' -and $tc.state -eq 'ticketed') "$o $($tc.state)"
+    Case 'a real defect reversal records cause integrator-reject (plan change B9)' ([string]$tc.history[-1].cause -eq 'integrator-reject') "cause=$($tc.history[-1].cause)"
     Case 'reversal says why it is not a grader defect' ($tc.history[-1].note -match 'not a grader defect: clauses C1 did not pass in the worktree')
 
     # ---- 5. prior-patch reuse: a fresh worktree starts from the kept patch
@@ -371,6 +372,8 @@ try {
     Case 'author widening onto a free file is accepted and logged to decisions.md' ($code -eq 0 -and ((T $r7a $ca.id).writeSet -contains 'docs/new-page.md') -and ($dec7a -match 'write set widened \(auto-accepted\): docs/new-page.md')) ("exit $code $o")
     $o = & "$S\Update-Task.ps1" -Repo $r7a -Task $ca.id -Role author -Session author-7 -AddWriteSet "$otherA.txt"; $code = $LASTEXITCODE
     Case 'author widening onto an unordered open task''s file is refused' ($code -eq 7 -and -not ((T $r7a $ca.id).writeSet -contains "$otherA.txt")) ("exit $code $o")
+    $o = & "$S\Update-Task.ps1" -Repo $r7a -Task $ca.id -Role author -Session author-7 -AddWriteSet 'docs/new-page.md'; $code = $LASTEXITCODE
+    Case 'author widening with only paths already held is a no-op ok' ($code -eq 0 -and (($o -join ' ') -match "ok $($ca.id)") -and @((T $r7a $ca.id).writeSet | Where-Object { $_ -eq 'docs/new-page.md' }).Count -eq 1) ("exit $code $o")
     $o = & "$S\Update-Task.ps1" -Repo $r7a -Task $ca.id -Role plan -Session plan-7 -AddWriteSet 'x.txt'; $code = $LASTEXITCODE
     Case 'widening by the plan role is still refused' ($code -eq 2 -and (($o -join ' ') -match 'REFUSED -AddWriteSet')) ("exit $code $o")
 
@@ -424,6 +427,8 @@ try {
     [void](& "$S\Integrate-Patch.ps1" -Repo $r10 -Session integ-o)
     $o = & "$S\Integrate-Patch.ps1" -Repo $r10 -Session integ-o
     Case 'third environment failure gives up to ticketed' (@($o)[0] -eq 'REVERSED G1.O (environment, 3 tries)' -and (T $r10 'G1.O').state -eq 'ticketed') ($o -join ' | ')
+    $c10 = [string]@(@((T $r10 'G1.O').history) | Where-Object { $_.to -eq 'ticketed' })[-1].cause
+    Case 'third environment failure records cause other on the ticketed entry (plan change B9)' ($c10 -eq 'other') "cause=$c10"
 
     # ---- 8g. main-tree grader lock: a held lock makes a main run wait, then MAIN-GRADER-BUSY (exit 5); worktree runs never wait
     $r11 = New-Repo 'r11' @{ 'G1.P' = (ContentGrader 'G1.P' 'base') }; $repos += $r11
@@ -2265,6 +2270,8 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     Set-Content -Path $mark65 -Value (@{ session = 'integ-65'; at = (Get-Date).ToUniversalTime().AddMinutes(-50).ToString('yyyy-MM-ddTHH:mm:ssZ'); beat = $stale65 } | ConvertTo-Json)
     $w65c = @(& "$S\Invoke-Watchdog.ps1" -Repo $r65 -Session status-65)
     Case 'broken lock: a setter that never came back loses the row once the grace is over' (((T $r65 'G1.I').state -eq 'ticketed') -and (($w65c -join ' ') -match 'FREED G1\.I')) ($w65c -join ' | ')
+    $c65 = [string]@(@((T $r65 'G1.I').history) | Where-Object { $_.to -eq 'ticketed' })[-1].cause
+    Case 'broken lock: the watchdog''s free of the orphaned row records cause stale-claim (plan change B9)' ($c65 -eq 'stale-claim') "cause=$c65"
 
     # ---- 61. A COMMIT THAT LANDS WHILE A BASE IS LAID LOSES NOTHING, AND THE RECORDED HEAD IS THE WORKTREE'S. On
     # 2026-10-01 G3.T045 was committed while New-TaskWorktree built G3.T205's base: the worktree sat at the old HEAD, the
@@ -3107,6 +3114,24 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     Set-Content -LiteralPath (Join-Path $r67 '.streams\tasks.json') -Encoding utf8 -Value ($doc67 | ConvertTo-Json -Depth 50)
     $i67b = @(& "$S\Start-StreamRunner.ps1" -Repo $r67 -Role integrate -DryRun)
     Case 'runner: a built focus row gates an integrate launch' ((($i67b -join "`n") -match '(?m)^GATE built 1 \(G1\.R\) focus G1') -and (($i67b -join "`n") -match '(?m)^RUN /stream-integrate once repo: ')) "$($i67b -join ' | ')"
+    # A held item on a row of a frozen group backs nothing off (kit item IN-20261212034505-ed04): the frozen row waits
+    # on the owner, and a 12 h hold on a frozen row kept a built focus row undrained.
+    $doc67f = J $r67
+    # A board lists the group of every row: Get-FocusClosure indexes the groups list by a row's group rank.
+    $doc67f.groups += [pscustomobject]@{ id = 'G9'; name = 'frozen'; state = 'released'; origin = 'plan' }
+    $doc67f.tasks += [pscustomobject]@{ id = 'G9.Z'; group = 'G9'; title = 'frozen fixture row'; kind = 'code'; state = 'blocked'; writeSet = @(); dependsOn = @(); history = @() }
+    Set-Content -LiteralPath (Join-Path $r67 '.streams\tasks.json') -Encoding utf8 -Value ($doc67f | ConvertTo-Json -Depth 50)
+    $cfg67p = Join-Path $r67 '.streams\config.json'
+    $cfg67o = if (Test-Path $cfg67p) { Get-Content -Raw $cfg67p } else { $null }
+    $cfg67 = if ($cfg67o) { $cfg67o | ConvertFrom-Json -AsHashtable } else { @{} }
+    if (-not $cfg67['focus']) { $cfg67['focus'] = @{} }
+    $cfg67['focus']['frozen'] = @('G9')
+    $cfg67 | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $cfg67p -Encoding utf8
+    $fid67 = ((@(& "$S\Send-InboxItem.ps1" -Repo $r67 -To stream-integrate -From integ-67 -Kind request -Task G9.Z -Ask 'proof waits on owner unfreeze') -join ' ') -replace '^.*SENT (\S+).*$', '$1')
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r67 -Skill stream-integrate -Id $fid67 -Status taken -By integ-67)
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r67 -Skill stream-integrate -Id $fid67 -Status held -By integ-67 -Until ((Get-Date).ToUniversalTime().AddMinutes(10).ToString('o')) -Note 'frozen')
+    $i67z = @(& "$S\Start-StreamRunner.ps1" -Repo $r67 -Role integrate -DryRun)
+    Case 'runner backoff hold: a frozen-group hold alone keeps no built focus row from launching' ((($i67z -join "`n") -match '(?m)^RUN /stream-integrate') -and (($i67z -join "`n") -notmatch [regex]::Escape("$fid67 held"))) "$($i67z -join ' | ')"
     # BACKOFF HOLD (kit item IN-20261130002559-2705): the integrator's own item held with an `until:` time keeps the built
     # row from launching a unit until that time; the item reads open once the time passes and launches one then.
     $hid67 = ((@(& "$S\Send-InboxItem.ps1" -Repo $r67 -To stream-integrate -From integ-67 -Kind request -Task G1.R -Ask 'drain blocked by a host fault') -join ' ') -replace '^.*SENT (\S+).*$', '$1')
@@ -3114,6 +3139,13 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     [void](& "$S\Set-InboxItem.ps1" -Repo $r67 -Skill stream-integrate -Id $hid67 -Status held -By integ-67 -Until ((Get-Date).ToUniversalTime().AddMinutes(30).ToString('o')) -Note 'restore fails')
     $i67h = @(& "$S\Start-StreamRunner.ps1" -Repo $r67 -Role integrate -DryRun)
     Case 'runner backoff hold: a held integrate item with a time ahead keeps a built row from launching, and the idle report names it' ((($i67h -join "`n") -match '(?m)^IDLE nothing to take for integrate') -and (($i67h -join "`n") -match [regex]::Escape("$hid67 held by integ-67 until")) -and (($i67h -join "`n") -match 'built 1 \(G1\.R\) held back') -and (($i67h -join "`n") -notmatch '(?m)^RUN ')) "$($i67h -join ' | ')"
+    # The frozen hold is the EARLIEST (10 min against 30): it is skipped, and the later focus hold is the one named.
+    Case 'runner backoff hold: a held item on a frozen-group row backs nothing off, the other held item still does' ((($i67h -join "`n") -match [regex]::Escape("$hid67 held by integ-67 until")) -and (($i67h -join "`n") -notmatch [regex]::Escape("$fid67 held"))) "$($i67h -join ' | ')"
+    [void](& "$S\Set-InboxItem.ps1" -Repo $r67 -Skill stream-integrate -Id $fid67 -Status declined -By integ-67 -Note 'test over')
+    if ($null -ne $cfg67o) { Set-Content -LiteralPath $cfg67p -Encoding utf8 -NoNewline -Value $cfg67o } else { Remove-Item -LiteralPath $cfg67p -ErrorAction SilentlyContinue }
+    $doc67f = J $r67; $doc67f.tasks = @($doc67f.tasks | Where-Object { $_.id -ne 'G9.Z' }); $doc67f.groups = @($doc67f.groups | Where-Object { $_.id -ne 'G9' })
+    Set-Content -LiteralPath (Join-Path $r67 '.streams\tasks.json') -Encoding utf8 -Value ($doc67f | ConvertTo-Json -Depth 50)
+    $doc67 = J $r67
     [void](& "$S\Set-InboxItem.ps1" -Repo $r67 -Skill stream-integrate -Id $hid67 -Status held -By integ-67 -Until ((Get-Date).ToUniversalTime().AddMinutes(-1).ToString('o')) -Note 'time passed')
     $i67i = @(& "$S\Start-StreamRunner.ps1" -Repo $r67 -Role integrate -DryRun)
     Case 'runner backoff hold: once its time passes the held item reads open and launches a unit' ((($i67i -join "`n") -match "(?m)^GATE inbox 1 actionable \($hid67\)") -and (($i67i -join "`n") -match '(?m)^RUN /stream-integrate')) "$($i67i -join ' | ')"
@@ -3319,6 +3351,41 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     $rf71i = Get-ChildItem (Join-Path $r71 '.streams\logs\runner') -Recurse -Filter '*-kit-*.json' -ErrorAction SilentlyContinue | Select-Object -First 1
     $oc71i = try { & { . "$S\lib\Streams.ps1"; if ($rf71i) { Get-UnitOutcome (Get-Content -Raw $rf71i.FullName | ConvertFrom-Json -AsHashtable) } } } catch { "threw: $(("$_" -split "`n")[0])" }
     Case 'runner: a headless unit''s UNIT-OUTCOME idle line backs the timed runner off' ((-not $e71i) -and (($o71i -join "`n") -match ' EXIT 0 outcome idle ') -and (($o71i -join "`n") -match 'BACKOFF-IDLE') -and $oc71i -eq 'idle') "err='$e71i' outcome='$oc71i' out=$($o71i -join ' | ')"
+    # A headless unit (-p, and -p with -Stream) has the same wall-clock limit as a -Live unit (plan change B7, owner
+    # decision D10 of 2026-12-11): past -UnitTimeoutSeconds its process tree is ended, the exit reads TIMEOUT and the
+    # log names the limit. The stub sleeps 30 s, so a runner with no limit spends 30 s per mode and fails the case.
+    foreach ($mode71 in @('print', 'stream')) {
+        $r71t = New-Repo "runner71t$mode71" ([ordered]@{ 'G1.L' = (ContentGrader 'G1.L' 'done') }); $repos += $r71t
+        $pid71t = Join-Path $Scratch "claude-stub71t-$mode71.pid"
+        $cl71t = Join-Path $Scratch "claude-stub71t-$mode71.ps1"
+        Set-Content -LiteralPath $cl71t -Value @("Set-Content -LiteralPath '$pid71t' -Value `$PID", 'Start-Sleep -Seconds 30', "'{""type"":""result"",""result"":""late"",""is_error"":false,""num_turns"":1,""total_cost_usd"":0}'", 'exit 0')
+        $env:STREAM_RUNNER_AI = $ai71; $env:STREAM_RUNNER_CLAUDE = $cl71t
+        Open-Gate $r71t stream-kit
+        $o71t = @(); $e71t = ''
+        # A TIMEOUT unit is a failed run, so the runner backs off before -MaxRuns stops it: the job is stopped once
+        # BACKOFF prints, and the time is taken when the EXIT TIMEOUT line shows.
+        $sw71t = [Diagnostics.Stopwatch]::StartNew()
+        $job71t = Start-ThreadJob -ScriptBlock { param($s, $r, $m) if ($m -eq 'stream') { & "$s\Start-StreamRunner.ps1" -Repo $r -Role kit -Stream -IntervalSeconds 1 -UnitTimeoutSeconds 5 -MaxRuns 1 *>&1 } else { & "$s\Start-StreamRunner.ps1" -Repo $r -Role kit -IntervalSeconds 1 -UnitTimeoutSeconds 5 -MaxRuns 1 *>&1 } } -ArgumentList $S, $r71t, $mode71
+        $w71t = 0; $at71t = $null
+        while ($w71t -lt 240 -and $job71t.State -in @('NotStarted', 'Running')) {
+            $j71w = @(Receive-Job $job71t -Keep) -join "`n"
+            if (-not $at71t -and $j71w -match ' EXIT TIMEOUT ') { $at71t = $sw71t.Elapsed.TotalSeconds }
+            if ($j71w -match 'BACKOFF') { break }
+            Start-Sleep -Milliseconds 250; $w71t++
+        }
+        $o71t = @(Receive-Job $job71t -Keep | ForEach-Object { "$_" }); Stop-Job $job71t -ErrorAction SilentlyContinue; Remove-Job $job71t -Force -ErrorAction SilentlyContinue
+        if (-not $at71t -and ($o71t -join "`n") -match ' EXIT TIMEOUT ') { $at71t = $sw71t.Elapsed.TotalSeconds }
+        $sw71t.Stop()
+        $secs71t = if ($at71t) { $at71t } else { $sw71t.Elapsed.TotalSeconds }
+        Remove-Item Env:\STREAM_RUNNER_AI, Env:\STREAM_RUNNER_CLAUDE -ErrorAction SilentlyContinue
+        $sp71t = if (Test-Path $pid71t) { [int](Get-Content -Raw $pid71t).Trim() } else { 0 }
+        $alive71t = [bool]($sp71t -and (Get-Process -Id $sp71t -ErrorAction SilentlyContinue))
+        if ($alive71t) { Stop-Process -Id $sp71t -Force -ErrorAction SilentlyContinue }
+        $j71t = $o71t -join "`n"
+        # The limit is named in the unit's result, which the runner state keeps as lastResult.
+        $lr71t = @(Get-ChildItem -LiteralPath (Join-Path $r71t '.streams\runners') -Filter 'runner-*.json' -ErrorAction SilentlyContinue | ForEach-Object { [string]((Get-Content -Raw -LiteralPath $_.FullName | ConvertFrom-Json).lastResult) }) -join ' '
+        Case "runner: a headless $mode71 unit past -UnitTimeoutSeconds is ended as TIMEOUT and the log names the limit" ((-not $e71t) -and $j71t -match ' EXIT TIMEOUT ' -and $lr71t -match '5 s limit' -and $secs71t -lt 28 -and $sp71t -and -not $alive71t) "err='$e71t' secs=$([int]$secs71t) stubPid=$sp71t alive=$alive71t lastResult='$lr71t' out=$($o71t -join ' | ')"
+    }
     # ---- 72. an empty husk the watchdog cannot delete is reported, never skipped in silence (kit item
     # IN-20261004143725-1735). On 2026-10-04 G3.T283's empty, unregistered husk survived a tick that printed nothing.
     # Fixture: another process holds the empty husk as its working directory, so the delete fails; once it exits, the
@@ -3627,6 +3694,8 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     $e79 = T $r79b 'G1.E'
     $claimed79 = @($e79.history | Where-Object { $_.to -eq 'building' }).Count -gt 0
     Case 'runner: the claim a unit left is released when the unit exits, and the row is claimable again'($claimed79 -and -not $e79.claim -and $e79.state -eq 'ticketed' -and (($o79 -join "`n") -match 'RELEASED G1\.E: claim\(s\) unit build-')) "claimed=$claimed79 state=$($e79.state) claim=$($e79.claim | ConvertTo-Json -Compress) out=$($o79 -join ' | ')"
+    $c79 = [string]@(@($e79.history) | Where-Object { $_.to -eq 'ticketed' })[-1].cause
+    Case 'runner: the release of a claim a unit left records cause stale-claim (plan change B9)' ($c79 -eq 'stale-claim') "cause=$c79"
 
     # ---- 80. the board reads runner units from their runners (kit item IN-20261004202801-5449). author-80a is in
     # flight with no claim (it just released its ticket), author-80c is in flight holding a claim: both working.
@@ -3890,7 +3959,7 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
         "Get-ChildItem (Join-Path '$r87' '.streams\runners') -Filter 'runner-*.json' | ForEach-Object { Get-Content -Raw `$_.FullName } | Set-Content -LiteralPath '$st87'"
         'Start-Sleep -Seconds 20'
         "Set-Content -LiteralPath (`$env:STREAM_UNIT_OUT + '.waiting.json') -Value '{""waiting"":false,""at"":2}'"
-        'Start-Sleep -Seconds 2'
+        'Start-Sleep -Seconds 8'
         "Set-Content -LiteralPath `$env:STREAM_UNIT_OUT -Value '{""result"":""stub87 built"",""is_error"":false,""num_turns"":2,""total_cost_usd"":0,""outcome"":""built""}'"
         'exit 0')
     $prevPane87 = $env:WEZTERM_PANE; $prevBlock87 = $env:WAVETERM_BLOCKID; $prevWt87 = $env:WT_SESSION
@@ -5004,7 +5073,25 @@ if ($res -match 'Failed') { exit 1 } else { exit 0 }
     $pph0 = if (Test-Path $ppg) { Get-Content -Raw $ppg } else { '' }
     [IO.File]::WriteAllText((Join-Path $ar '.streams\tasks.json'), $arKeep)
     Case '97 the matrix holds the focus group, not the done rows of closed groups' ($pph0 -match '>A1\.Z<' -and $pph0 -notmatch '>A0\.D<' -and $pph0 -match '>A0\.B<' -and ($pp0 -join ' ') -match 'focus A1 ') ($pp0 -join ' | ')
-
+    # An owner-frozen group listed in focus.groups (kit item IN-20261212030144-ee24, owner 2026-12-11 22:00 EST: "I
+    # expected to only see 1 row above the line"): its open rows sit below a divider, the header counts the rows above.
+    $arCfg = Join-Path $ar '.streams\config.json'
+    $arCfgKeep = if (Test-Path $arCfg) { [IO.File]::ReadAllText($arCfg) } else { $null }
+    $c = if ($arCfgKeep) { $arCfgKeep | ConvertFrom-Json -AsHashtable } else { @{} }
+    $c['focus'] = @{ groups = @('A1', 'A2'); frozen = @('A2') }
+    $c | ConvertTo-Json -Depth 10 | Set-Content $arCfg -Encoding utf8
+    $d = J $ar
+    $d.tasks += @{ id = 'A2.W'; group = 'A2'; title = 'A2.W'; why = @('AC-1'); kind = 'code'; writeSet = @('w2.txt'); dependsOn = @(); estMinutes = 5; state = 'building'; claim = @{ role = 'build'; session = 'build-fz'; at = '2026-10-01T00:00:00Z'; beat = '2026-10-01T00:00:00Z' }; artifacts = @{}; history = @() }
+    $d | ConvertTo-Json -Depth 20 | Set-Content (Join-Path $ar '.streams\tasks.json') -Encoding utf8
+    $ppNf = @(& "$S\Build-PriorityPage.ps1" -Repo $ar -Session status-p -Out $ppg)
+    $pphF = if (Test-Path $ppg) { Get-Content -Raw $ppg } else { '' }
+    [IO.File]::WriteAllText((Join-Path $ar '.streams\tasks.json'), $arKeep)
+    if ($null -ne $arCfgKeep) { [IO.File]::WriteAllText($arCfg, $arCfgKeep) } else { Remove-Item $arCfg -Force }
+    $iLine = $pphF.IndexOf('class="frozen-line"'); $iX = $pphF.IndexOf('>A2.X<'); $iW = $pphF.IndexOf('>A2.W<'); $iK = $pphF.IndexOf('>A1.K<')
+    $openTile = [regex]::Match($pphF, '<b>(\d+)</b><span>open rows').Groups[1].Value
+    $openA1 = @((J $ar).tasks | Where-Object { $_.group -eq 'A1' -and $_.state -notin @('integrated', 'done') }).Count
+    Case '97 FROZEN: a frozen group''s open rows sit below the divider, the header counts the rows above only' ($iLine -gt 0 -and $iK -gt 0 -and $iK -lt $iLine -and $iX -gt $iLine -and $iW -gt $iLine -and $pphF -match 'the owner holds group A2' -and $openTile -eq "$openA1" -and ($ppNf -join ' ') -match 'frozen 2$') "line $iLine K $iK X $iX W $iW open $openTile of A1 $openA1 / $($ppNf -join ' | ')"
+    Case '97 FROZEN: a frozen row already building is marked in flight' ($pphF -match '<tr class="frozen inflight"><td class="num">-</td><td class="id">A2\.W<' -and $pphF -match 'building: in flight') ([regex]::Match($pphF, '.{0,60}A2\.W<.{0,300}').Value)
     # Cost extras: an idle unit inside 24 h flags; a long session spending in hours with no work flags; waste and
     # per-task tables render.
     $env:STREAM_COST_QUIET_MINUTES = '0'
@@ -5657,7 +5744,7 @@ if ($Mode -eq 'retest') { exit 0 } else { exit 1 }
         'Start-Sleep -Seconds 5'
         "Add-Content -LiteralPath '$b106' -Value ($readBeat106)"
         "Set-Content -LiteralPath (`$env:STREAM_UNIT_OUT + '.waiting.json') -Value '{""waiting"":false,""at"":2}'"
-        'Start-Sleep -Seconds 2'
+        'Start-Sleep -Seconds 8'
         "Set-Content -LiteralPath `$env:STREAM_UNIT_OUT -Value '{""result"":""stub106"",""is_error"":false,""num_turns"":1,""total_cost_usd"":0,""outcome"":""idle""}'"
         'exit 0')
     $prevWt106 = $env:WT_SESSION; $prevBlock106 = $env:WAVETERM_BLOCKID; $prevPane106 = $env:WEZTERM_PANE
@@ -5997,6 +6084,8 @@ if ($st -eq 'expected') { exit 0 } else { "STREAM_T107='$env:STREAM_T107'"; exit
     $t112e = $o112e -join "`n"
     $row112e = @((Get-Content -Raw (Join-Path $r112e '.streams\tasks.json') | ConvertFrom-Json -AsHashtable).tasks | Where-Object { $_.id -eq 'G1.E' })[0]
     Case '112e a WORKTREE-FAILED pre-stage releases its claim: the row is ticketed again with no claim, and the runner says RELEASED' ([bool]$done112e -and $t112e -match 'WORKTREE-FAILED G1\.E' -and $t112e -match 'RELEASED G1\.E' -and $row112e -and $row112e.state -eq 'ticketed' -and -not $row112e.claim) "finished=$([bool]$done112e) state=$($row112e.state) claim=$($row112e.claim | ConvertTo-Json -Compress) out=$($o112e -join ' | ')"
+    $c112e = if ($row112e) { [string]@(@($row112e.history) | Where-Object { $_.to -eq 'ticketed' })[-1].cause } else { '' }
+    Case '112e the pre-stage release records cause prestage-failed on the ticketed entry (plan change B9)' ($c112e -eq 'prestage-failed') "cause=$c112e"
     # ---- 112f. A pre-stage that stays "busy" (a file a leftover process keeps open) is not retried for ever: past
     # STREAM_RUNNER_BUSY_MAX busy pre-stages in a row it is a failed run with a BACKOFF, and every pre-stage line is in
     # .streams\logs\runner\prestage.log (kit item IN-20261208020425-b7f2: G45.T024 looped 13 times in 18 min). A kit
@@ -6503,6 +6592,83 @@ if ($res -match 'Failed') { exit 1 } else { exit 0 }
     Wait-Job $job483 | Remove-Job; $fs483.Dispose()
     $src483 = Get-Content -Raw "$S\Start-StreamRunner.ps1"
     Case 'c483 a 1.5 s exclusive hold on tasks.json does not throw out of Read-Tasks; the runner guards its gate' ((-not $e483) -and $doc483 -and ([string]$doc483.tasks[0].id -eq 'A1.T001') -and ($src483 -match 'try \{ \$why = Get-WorkGate \} catch')) "err='$e483'"
+    # ---- 126. RED ZONES (plan change B2): a row whose write set meets a glob in docs/streams/red-zones.yaml is marked by
+    # Add-Tasks and Revise-Task, and once built waits in Integrate-Patch until an owner release (Send-OwnerAnswer
+    # redzone:<id>, Apply-OwnerAnswer) that is pinned to its patch hash, so a rebuilt patch waits again.
+    $r126 = Join-Path $Scratch 'r126'; $repos += $r126
+    New-Item -ItemType Directory -Path $r126 -Force | Out-Null
+    git -C $r126 init -q -b main; git -C $r126 config user.email t@t; git -C $r126 config user.name t; Grant-GitPolicy $r126
+    foreach ($id126 in 'G1.Z', 'G1.N', 'G1.M') { Set-Content (Join-Path $r126 "$id126.txt") "$id126 base" }
+    New-Item -ItemType Directory -Path (Join-Path $r126 'docs\streams') -Force | Out-Null
+    Set-Content (Join-Path $r126 'docs\streams\red-zones.yaml') "# globs`n- G1.Z*.txt"
+    git -C $r126 add -A; git -C $r126 commit -q -m base
+    & "$S\Init-Streams.ps1" -Repo $r126 | Out-Null
+    $rows126 = foreach ($id126 in 'G1.Z', 'G1.N', 'G1.M') {
+        Set-Content -Path (Join-Path $r126 ".streams\graders\$id126.ps1") -Encoding utf8 -Value (ContentGrader $id126 'done')
+        Set-Content (Join-Path $r126 ".streams\tickets\$id126.md") "ticket $id126"
+        @{ id = $id126; group = 'G1'; title = $id126; why = @('AC-1'); kind = 'code'; writeSet = @("$id126.txt"); dependsOn = @(); estMinutes = 5
+           artifacts = @{ ticket = ".streams\tickets\$id126.md"; grader = ".streams\graders\$id126.ps1"; patch = $null; verdict = $null } }
+    }
+    $f126 = Join-Path $Scratch 'r126.json'
+    @{ groups = @(@{ id = 'G1'; name = 'R'; state = 'released'; origin = 'import' }); tasks = @($rows126) } | ConvertTo-Json -Depth 10 | Set-Content $f126
+    $a126 = @(& "$S\Add-Tasks.ps1" -Repo $r126 -Role plan -Session plan-1 -File $f126) -join ' | '
+    Case '126a Add-Tasks marks only the row whose write set meets a red-zone glob' ($a126 -match 'RED-ZONE G1\.Z G1\.Z\*\.txt' -and $a126 -notmatch 'RED-ZONE G1\.[NM]' -and (@((T $r126 'G1.Z')['redZone']) -join ',') -eq 'G1.Z*.txt' -and -not (T $r126 'G1.N').Contains('redZone')) "out=$a126"
+    [void](& "$S\Revise-Task.ps1" -Repo $r126 -Session plan-1 -Task G1.M -AddWriteSet 'G1.Zm.txt' -Note 'widen into the zone')
+    $m126a = @((T $r126 'G1.M')['redZone']) -join ','
+    [void](& "$S\Revise-Task.ps1" -Repo $r126 -Session plan-1 -Task G1.M -RemoveWriteSet 'G1.Zm.txt' -Note 'narrow out of the zone')
+    Case '126b Revise-Task marks a row widened into a red zone and clears it when narrowed out' ($m126a -eq 'G1.Z*.txt' -and -not (T $r126 'G1.M').Contains('redZone')) "after widen='$m126a' after narrow='$(@((T $r126 'G1.M')['redZone']) -join ',')'"
+    foreach ($id126 in 'G1.Z', 'G1.N') {
+        [void](& "$S\Claim-Task.ps1" -Repo $r126 -Role build -Session "build-126-$id126" -Task $id126)
+        $wt126 = & "$S\New-TaskWorktree.ps1" -Repo $r126 -Task $id126 -Session "build-126-$id126" -WorktreeRoot (Join-Path $Scratch 'wt') | Select-Object -Last 1
+        Set-Content (Join-Path $wt126 "$id126.txt") "$id126 done"
+        & "$S\Export-TaskPatch.ps1" -Repo $r126 -Task $id126 -Worktree $wt126 | Out-Null
+        & "$S\Update-Task.ps1" -Repo $r126 -Task $id126 -Role build -Session "build-126-$id126" -To built -Release -Artifacts @{ patch = ".streams\patches\$id126.patch"; verdict = 'PASS' } | Out-Null
+    }
+    $z126 = @(& "$S\Integrate-Patch.ps1" -Repo $r126 -Session integ-126 -Task G1.Z -NoCommit) -join ' | '
+    $n126 = @(& "$S\Integrate-Patch.ps1" -Repo $r126 -Session integ-126 -Task G1.N -NoCommit) -join ' | '
+    Case '126c a built red-zone row is held and a built row outside every zone drains' ($z126 -match 'RED-ZONE-HELD G1\.Z' -and (T $r126 'G1.Z').state -eq 'built' -and (T $r126 'G1.N').state -eq 'integrated') "Z: $z126 N: $n126 N state=$((T $r126 'G1.N').state)"
+    [void](& "$S\Send-OwnerAnswer.ps1" -Repo $r126 -Target 'redzone:G1.N' -Answer 'yes')
+    [void](& "$S\Send-OwnerAnswer.ps1" -Repo $r126 -Target 'redzone:G1.Z' -Answer 'yes, release it')
+    $ap126 = @(& "$S\Apply-OwnerAnswer.ps1" -Repo $r126 -Session coord-126) -join ' | '
+    $rel126 = (T $r126 'G1.Z')['redZoneRelease']
+    Case '126d the owner release of a held row applies with its patch hash; a release for a row that is not held is declined' ($ap126 -match 'APPLIED' -and $ap126 -match 'DECLINED' -and $rel126 -and $rel126['patchHash']) "out=$ap126"
+    $p126 = Join-Path $r126 '.streams\patches\G1.Z.patch'; $keep126 = [IO.File]::ReadAllBytes($p126)
+    Add-Content -LiteralPath $p126 -Value ''
+    $re126 = @(& "$S\Integrate-Patch.ps1" -Repo $r126 -Session integ-126 -Task G1.Z -NoCommit) -join ' | '
+    [IO.File]::WriteAllBytes($p126, $keep126)
+    $ok126 = @(& "$S\Integrate-Patch.ps1" -Repo $r126 -Session integ-126 -Task G1.Z -NoCommit) -join ' | '
+    Case '126e a release counts only for the patch the owner saw: a changed patch is held again, the released one drains' ($re126 -match 'RED-ZONE-HELD G1\.Z' -and $ok126 -notmatch 'RED-ZONE-HELD' -and (T $r126 'G1.Z').state -eq 'integrated') "changed: $re126 released: $ok126 state=$((T $r126 'G1.Z').state)"
+    # ---- 127. NEW ATTRIBUTES FILE IN A PATCH (kit item IN-20261212025833-606c): git apply reads attributes from the tree
+    # as it stands when it starts, so under core.autocrlf=true a patch that creates '* -text' wrote its golden file CRLF
+    # and the reverse failed. The apply goes in two passes: the attributes file first, the rest after; reverse in reverse.
+    $new127 = {
+        param([string] $name, [string] $graderText)
+        $rp = Join-Path $Scratch $name
+        New-Item -ItemType Directory -Path $rp -Force | Out-Null
+        git -C $rp init -q -b main; git -C $rp config user.email t@t; git -C $rp config user.name t; git -C $rp config core.autocrlf true; Grant-GitPolicy $rp
+        Set-Content (Join-Path $rp 'base.txt') 'base'; git -C $rp add -A; git -C $rp commit -q -m base
+        & "$S\Init-Streams.ps1" -Repo $rp | Out-Null
+        Set-Content -Path (Join-Path $rp '.streams\graders\G1.A.ps1') -Encoding utf8 -Value $graderText
+        Set-Content (Join-Path $rp '.streams\tickets\G1.A.md') 'ticket G1.A'
+        [IO.File]::WriteAllText((Join-Path $rp '.streams\patches\G1.A.patch'), "diff --git a/.gitattributes b/.gitattributes`nnew file mode 100644`n--- /dev/null`n+++ b/.gitattributes`n@@ -0,0 +1 @@`n+* -text`ndiff --git a/golden.txt b/golden.txt`nnew file mode 100644`n--- /dev/null`n+++ b/golden.txt`n@@ -0,0 +1,2 @@`n+line1`n+line2`n")
+        $bf = Join-Path $Scratch "$name.json"
+        @{ groups = @(@{ id = 'G1'; name = 'R'; state = 'released'; origin = 'import' }); tasks = @(@{ id = 'G1.A'; group = 'G1'; title = 'G1.A'; why = @('AC-1'); kind = 'code'; writeSet = @('.gitattributes', 'golden.txt'); dependsOn = @(); estMinutes = 5; artifacts = @{ ticket = '.streams\tickets\G1.A.md'; grader = '.streams\graders\G1.A.ps1'; patch = $null; verdict = $null } }) } | ConvertTo-Json -Depth 10 | Set-Content $bf
+        & "$S\Add-Tasks.ps1" -Repo $rp -Role plan -Session plan-1 -File $bf | Out-Null
+        $tj = Join-Path $rp '.streams\tasks.json'; $d = Get-Content -Raw $tj | ConvertFrom-Json -AsHashtable -Depth 50
+        $tk = $d.tasks | Where-Object { $_.id -eq 'G1.A' }; $tk.state = 'built'; $tk.artifacts.patch = '.streams\patches\G1.A.patch'; $tk.artifacts.verdict = 'PASS'
+        $d | ConvertTo-Json -Depth 50 | Set-Content $tj
+        $rp
+    }
+    $r127 = & $new127 'r127' "param([string]`$Root)`nif ([IO.File]::ReadAllBytes((Join-Path `$Root 'golden.txt')) -contains 13) { 'FAIL C1: golden.txt has CR'; exit 1 } else { 'PASS C1'; exit 0 }"; $repos += $r127
+    $o127 = @(& "$S\Integrate-Patch.ps1" -Repo $r127 -Session integ-127 -NoCommit) -join ' | '
+    $cr127 = [IO.File]::ReadAllBytes((Join-Path $r127 'golden.txt')) -contains 13
+    Case '127a a patch that creates .gitattributes lands its golden file under the new attributes (no CR under autocrlf)' ($o127 -match 'INTEGRATED G1\.A' -and -not $cr127 -and (T $r127 'G1.A').state -eq 'integrated') "out=$o127 cr=$cr127"
+    & git -C $r127 apply --check -R (Join-Path $r127 '.streams\patches\G1.A.patch') 2>&1 | Out-Null
+    Case '127b such a patch still reverses cleanly once applied' ($LASTEXITCODE -eq 0)
+    $r127r = & $new127 'r127r' "param([string]`$Root)`n'FAIL C1: always red'; exit 1"; $repos += $r127r
+    $o127r = @(& "$S\Integrate-Patch.ps1" -Repo $r127r -Session integ-127r -NoCommit) -join ' | '
+    $left127 = @((Test-Path (Join-Path $r127r 'golden.txt')), (Test-Path (Join-Path $r127r '.gitattributes'))) -contains $true
+    Case '127c a red grade reverses such a patch whole: neither the golden nor the attributes file stays on main' (-not $left127 -and (T $r127r 'G1.A').state -ne 'integrated') "out=$o127r left=$left127 state=$((T $r127r 'G1.A').state)"
 } catch {
     "FAIL harness: $_ at $($_.InvocationInfo.PositionMessage)"; $fails++
 } finally {

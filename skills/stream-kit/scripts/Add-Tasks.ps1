@@ -16,6 +16,7 @@ param(
 )
 . "$PSScriptRoot\lib\Streams.ps1"
 $P = Get-StreamPaths (Resolve-Path $Repo).Path
+$redZones = @(Get-RedZoneGlobs (Resolve-Path $Repo).Path)
 $in = Get-Content -Raw $File | ConvertFrom-Json -AsHashtable -DateKind String -Depth 50
 
 $problems = [Collections.Generic.List[string]]::new()
@@ -138,6 +139,8 @@ $report = [Collections.Generic.List[string]]::new()
         $new += , $t
         Add-WriteSetIndex $wsIndex $t
         $report.Add("ADDED $($t.id) $state")
+        $rzHit = @(Set-RowRedZone $t $redZones $Session)
+        if ($rzHit.Count) { $report.Add("RED-ZONE $($t.id) $($rzHit -join ', ')") }
     }
     $allIds = $ids + @($new | ForEach-Object { $_.id })
     foreach ($t in $new) { foreach ($d in @($t.dependsOn)) { if ($d -and $d -notin $allIds) { $problems.Add("$($t.id): depends on unknown $d") } } }
@@ -177,7 +180,7 @@ $report = [Collections.Generic.List[string]]::new()
         foreach ($gid in @($reopeners | ForEach-Object { $_.group } | Select-Object -Unique)) {
             $fixIds = @($reopeners | Where-Object { $_.group -eq $gid } | ForEach-Object { $_.id }) -join ', '
             foreach ($it in @($doc.tasks | Where-Object { $_.group -eq $gid -and $_.kind -eq 'integration' -and $_.state -eq 'done' })) {
-                Set-TaskState $it 'ticketed' 'integrate' $Session "reopened: fix task(s) $fixIds added after the suites passed; re-run before the group closes"
+                Set-TaskState $it 'ticketed' 'integrate' $Session "reopened: fix task(s) $fixIds added after the suites passed; re-run before the group closes" 'other'
                 $report.Add("REOPENED $($it.id)")
             }
             foreach ($g in @($doc.groups | Where-Object { $_.id -eq $gid -and $_.state -eq 'closed' })) { $g.state = 'integrating'; $report.Add("GROUP $gid integrating (reopened)") }

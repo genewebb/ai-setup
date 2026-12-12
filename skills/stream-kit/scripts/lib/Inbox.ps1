@@ -131,15 +131,15 @@ function Get-InboxTaskStates($P) {
     $stamp = (Get-Item $P.Tasks).LastWriteTimeUtc.Ticks
     if ($script:InboxTaskStateCache -and $script:InboxTaskStateCache.path -eq $P.Tasks -and $script:InboxTaskStateCache.stamp -eq $stamp) { return $script:InboxTaskStateCache.map }
     try { $doc = Get-Content -Raw $P.Tasks | ConvertFrom-Json -AsHashtable -DateKind String -Depth 50 } catch { return $null }
-    $map = @{}; $seen = @{}
+    $map = @{}; $seen = @{}; $grp = @{}
     foreach ($t in @($doc['tasks'])) {
         if (-not $t) { continue }
-        if ($t['id']) { $map[[string]$t['id']] = [string]$t['state'] }
+        if ($t['id']) { $map[[string]$t['id']] = [string]$t['state']; $grp[[string]$t['id']] = [string]$t['group'] }
         foreach ($h in @($t['history'])) { if ($h -and $h['by'] -and (-not $seen[[string]$h['by']] -or $seen[[string]$h['by']] -lt [string]$h['at'])) { $seen[[string]$h['by']] = [string]$h['at'] } }
         $c = $t['claim']
         if ($c -and $c['session'] -and $c['beat'] -and (-not $seen[[string]$c['session']] -or $seen[[string]$c['session']] -lt [string]$c['beat'])) { $seen[[string]$c['session']] = [string]$c['beat'] }
     }
-    $script:InboxTaskStateCache = @{ path = $P.Tasks; stamp = $stamp; map = $map; seen = $seen }
+    $script:InboxTaskStateCache = @{ path = $P.Tasks; stamp = $stamp; map = $map; seen = $seen; group = $grp }
     $map
 }
 
@@ -219,11 +219,18 @@ function Get-InboxHeldRows($P) {
 # each one ended (19:08, 19:16, 19:25 EST 2026-11-29), because the built rows still gated it (kit item
 # IN-20261130002559-2705). Returns the held item of $Skill with the EARLIEST `until` still ahead, as @{ id; until; by },
 # or $null. A hold with only an `after:` condition backs nothing off: it has no end the runner can wait for.
+# A hold on a row of a frozen group (focus.frozen) backs nothing off either: that row waits on the owner, not on the
+# integrator, and a 12 h hold for frozen G35.R3F2 kept focus row G51.T003 built and undrained (kit item
+# IN-20261212034505-ed04).
 function Get-InboxBackoffHold($P, [string] $Skill) {
     $best = $null
     $now = (Get-Date).ToUniversalTime()
+    $frozen = if (Get-Command Get-FrozenGroups -ErrorAction SilentlyContinue) { Get-FrozenGroups $P } else { $null }
+    $groupOf = $null
+    if ($frozen -and $frozen.Count) { [void](Get-InboxTaskStates $P); if ($script:InboxTaskStateCache) { $groupOf = $script:InboxTaskStateCache.group } }
     foreach ($it in @(Read-InboxItems (Get-InboxPath $P $Skill))) {
         if ($it.status -ne 'held' -or (Test-InboxHoldMet $it $P)) { continue }
+        if ($groupOf -and $it.task -and $groupOf[[string]$it.task] -and $frozen.Contains([string]$groupOf[[string]$it.task])) { continue }
         $c = Get-InboxHoldCondition $(if ($it.holdNote) { $it.holdNote } else { $it.note })
         if (-not $c -or $null -eq $c.until -or $c.until -le $now) { continue }
         if (-not $best -or $c.until -lt $best.until) { $best = @{ id = [string]$it.id; until = $c.until; by = [string]$it.statusBy } }

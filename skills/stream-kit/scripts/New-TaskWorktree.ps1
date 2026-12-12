@@ -80,7 +80,7 @@ if ($pending) {
     # main first; the reverse then removes a created one, and the final `git add -A` drops it from the index.
     $ignPend = @(Add-IgnoredWriteSetBase $Repo $wt @(Get-PatchPaths $wt $pending.patch))
     if ($ignPend.Count) { $notes.Add("BASE ignored main-tree file(s) the pending patch of $($pending.task) touches copied before its reverse: $($ignPend -join ', ')") }
-    [void](Invoke-Git $wt @('apply', '-R', '--binary', '--whitespace=nowarn', $pending.patch))
+    [void](Invoke-PatchApply $wt $pending.patch -Reverse)
     if ((Get-MainTreeLockHolder $P) -ne $pending.holder) { throw "main-grader.lock busy for 0s: main moved while this base was read beside the grade of $($pending.task) (held by $(Get-MainTreeLockHolder $P)); no worktree made for $Task" }
     $notes.Add("BASE read beside the main grade of $($pending.task): its patch $(Split-Path -Leaf $pending.patch) reversed out of this base")
 }
@@ -138,8 +138,7 @@ foreach ($pp in $depPatches) {
     if ($ignDep.Count) { $notes.Add("BASE ignored main-tree file(s) dependency patch $(Split-Path -Leaf $full) touches copied before its apply: $($ignDep -join ', ')") }
     & git -C $wt apply --check --binary --whitespace=nowarn $full 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        & git -C $wt apply --check --reverse --binary --whitespace=nowarn $full 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { $notes.Add("SKIPPED dependency patch $(Split-Path -Leaf $full): the base already holds it (integrated while this tree was made)"); continue }
+        if (Invoke-PatchApply $wt $full -Reverse -Check) { $notes.Add("SKIPPED dependency patch $(Split-Path -Leaf $full): the base already holds it (integrated while this tree was made)"); continue }
         # An EMPTY untracked main-tree file where this patch creates the file is dropped from the tree before the
         # apply. A 0-byte src/Domain/TestData/Mutation/FamilyFactory.cs sat untracked in the main tree, step 2 copied it
         # into every tree, and G7.T019.patch (which creates it) failed every G7.T020 pre-stage with "already exists in
@@ -164,13 +163,13 @@ foreach ($pp in $depPatches) {
             $merge = New-CompositionMergedPatch $wt $full (Join-Path $P.Logs "$name.$(Split-Path -Leaf $full).merged.patch")
             if ($merge.Ok) {
                 $notes.Add("MERGED dependency patch $(Split-Path -Leaf $full) by its added lines into $($merge.Files -join ', ') (ORDERED-BY-MERGE)")
-                [void](Invoke-Git $wt @('apply', '--binary', '--whitespace=nowarn', $merge.Path))
+                [void](Invoke-PatchApply $wt $merge.Path)
                 $applied.Add($pp)
                 continue
             }
         }
     }
-    [void](Invoke-Git $wt @('apply', '--binary', '--whitespace=nowarn', $full))
+    [void](Invoke-PatchApply $wt $full)
     $applied.Add($pp)
 }
 } catch {
