@@ -2,7 +2,8 @@ Active work, newest first. Full status is in each file. Opened on demand from ME
 
 ## Active work (newest first; full status in each file)
 - **[Speedy agents = Aisey 26R4 multi-model (12/10): all providers, eval per model, Aisey layout + Speedy style, Q1-Q5 answered; proposal staged SMVMTR1 D:\Laptop\aisey-multimodel for planner](project_speedy_aisey_multimodel_2026-12-10.md)**
-- [CRUD base holds 2,716 leftover `<code>_New` TDATA records = cause of stewardship 8603; fix = rename to codes above max in crud-base-create, CRUD hold until try 3 ends (12/11)](reference_crud_base_leftover_new_records_2026-12-11.md)
+- [CRUD base holds 2,716 leftover `<code>_New` TDATA records = cause of stewardship 8603; fix = rename in crud-base-create (PATCH checked live 200, deployed 12/11 22:06); restore base, move .bak aside, then base-create (12/11)](reference_crud_base_leftover_new_records_2026-12-11.md)
+- [Lab qm guest exec can return another call's reply: nonce + read result file (12/11)](reference_lab_guest_agent_reply_collision_2026-12-11.md)
 - **[Lab rule 12/11: a cell's 2nd failure = root cause + fix + rerun until pass (supersedes red-and-skip); driver blocks dependents](feedback_lab_second_failure_rca_fix_rerun_2026-12-11.md)**
 - **[Lab harness secrets are separate from SMVMTR1's: edit one value in-process (pwsh + DPAPI LocalMachine), only with Gene's ok; Snowflake 390144 fix 12/11](reference_lab_harness_secret_edit_in_process_2026-12-11.md)**
 - **[ADO 169077 CPTI all workloads on CorpProxMox01: 20 tasks; 1M every pack, 10M Matching only; 26R4P = official pre-release, not 26R4T (12/08)](project_cpti_run_all_workloads_169077_2026-12-08.md)**

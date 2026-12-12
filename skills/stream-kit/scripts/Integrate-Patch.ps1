@@ -295,6 +295,11 @@ $focusSet = Get-FocusSet $doc
 # 381 s of census each).
 $taskSet = @($Task -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 $allBuilt = @($doc.tasks | Where-Object { $_.state -eq 'built' -and (-not $taskSet.Count -or $taskSet -contains [string]$_.id) })
+# An owner hold (config focus.frozen, lib\Streams.ps1 Get-FrozenGroups) outranks focus.groups: a built row of a frozen
+# group stays built, as Get-Claimable integrate already skips it (kit item IN-20261212030036-ae11).
+$frozenGroups = Get-FrozenGroups $P
+foreach ($fz in @($allBuilt | Where-Object { $frozenGroups.Contains([string]$_.group) })) { "FROZEN $($fz.id) (built; the owner holds group $($fz.group), config focus.frozen)" }
+$allBuilt = @($allBuilt | Where-Object { -not $frozenGroups.Contains([string]$_.group) })
 foreach ($nf in @($allBuilt | Where-Object { -not $focusSet.Contains([string]$_.id) })) { "NOT-FOCUS $($nf.id) (built; waits for its group $($nf.group) to become focus)" }
 # Applied in PRIORITY order (lib\Streams.ps1 Get-PriorityRankMap: the focus groups as written in config.json), board
 # order inside a group (owner ruling 2026-10-14).
@@ -358,6 +363,18 @@ if ($drift.Count) {
 }
 $patch = $t.artifacts.patch
 if (-not [IO.Path]::IsPathRooted($patch)) { $patch = Join-Path $Repo $patch }
+# TEST-WEAKENED (plan change B4, owner decision 2026-12-11): a patch that deletes a test, adds a skip or ignore marker,
+# or removes assertions lands only when the row's ticket names that test; otherwise it is refused before the apply.
+if (Test-Path -LiteralPath $patch -PathType Leaf) {
+    $tkt = Join-Path $P.Tickets "$($t.id).md"
+    $weak = @(Get-TestWeakening $patch $(if (Test-Path -LiteralPath $tkt) { [IO.File]::ReadAllText($tkt) } else { '' }))
+    if ($weak.Count) {
+        $what = $weak -join '; '
+        & $update -Repo $Repo -Task $t.id -Role integrate -Session $Session -To ticketed -Note "TEST-WEAKENED: refused before the apply, the patch weakens a test its ticket does not name as intended to change: $what (patch kept; restore the test, or the ticket names the test file)" | Out-Null
+        Add-Decision $P $Session "TEST-WEAKENED $($t.id) to ticketed: $what"
+        "TEST-WEAKENED $($t.id) ($what)"; exit 0
+    }
+}
 # NO-CODE-CHANGE (kit item IN-20261026203916-9d38): a row built with no code change (its clause already true at HEAD)
 # hands off a patch with no file sections. git apply --check refuses such a file, the composition merge and the reverse
 # check refuse it too, so it REBASEd and looped (G17.T116 built and REBASEd twice). There is nothing to apply or commit:
@@ -424,7 +441,7 @@ if ($batchMax -gt 1) {
         $ok = $false
         $cp = [string](Get-Field $c 'artifacts', 'patch'); if ($cp -and -not [IO.Path]::IsPathRooted($cp)) { $cp = Join-Path $Repo $cp }
         if ($cp -and $bRedMap.ContainsKey([string]$c.id) -and (Test-Path -LiteralPath $cp -PathType Leaf) -and $bRedMap[[string]$c.id] -eq (Get-FileHash -LiteralPath $cp -Algorithm SHA256).Hash) { if (-not $bRows.Count) { break } else { continue } }
-        if (((Get-Field $c 'artifacts', 'check') -or (Get-Field $c 'artifacts', 'grader')) -and $cp -and (Test-Path -LiteralPath $cp -PathType Leaf) -and -not @(Get-DependencyBaseDrift $P $doc $c | Where-Object { $_ }).Count) {
+        if (((Get-Field $c 'artifacts', 'check') -or (Get-Field $c 'artifacts', 'grader')) -and $cp -and (Test-Path -LiteralPath $cp -PathType Leaf) -and -not @(Get-DependencyBaseDrift $P $doc $c | Where-Object { $_ }).Count -and -not @(Get-TestWeakening $cp $(if (Test-Path -LiteralPath (Join-Path $P.Tickets "$($c.id).md")) { [IO.File]::ReadAllText((Join-Path $P.Tickets "$($c.id).md")) } else { '' }) | Where-Object { $_ }).Count) {
             $cps = @(Get-PatchPaths $cp | Where-Object { $_ })
             # A composition file may be shared by batch rows (ORDERED-BY-MERGE): the row joins only when the batch so
             # far plus its patch still applies as one; an id register never joins (ID-CLASH needs the single drain).

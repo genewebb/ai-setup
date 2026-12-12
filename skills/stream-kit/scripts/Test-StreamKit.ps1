@@ -1112,6 +1112,14 @@ try {
     # Review M9: an open item about a frozen row (filed with -Force, or before the focus rule) launches no paid unit.
     $gate2 = @(& "$S\Start-StreamRunner.ps1" -Repo $cr -Role build -DryRun)
     Case 'the build gate ignores an open inbox item about a frozen-group row' (($gate2 -join "`n") -match '(?m)^IDLE nothing to take for build') ($gate2 -join '|')
+    # An owner hold (config focus.frozen) outranks focus.groups at the gate too: C2 in both lists puts C2.L1 in the
+    # focus set, yet Claim-Task refuses it 'frozen', so its open item must launch no paid unit (kit item
+    # IN-20261212024924-1406).
+    $gfCfg = Join-Path $cr '.streams\config.json'; $gfCfgOld = if (Test-Path $gfCfg) { Get-Content $gfCfg -Raw } else { $null }
+    '{ "focus": { "groups": ["C1", "C2"], "frozen": ["C2"] } }' | Set-Content $gfCfg -Encoding utf8
+    $gate2f = @(& "$S\Start-StreamRunner.ps1" -Repo $cr -Role build -DryRun)
+    if ($null -ne $gfCfgOld) { Set-Content $gfCfg $gfCfgOld -NoNewline -Encoding utf8 } else { Remove-Item $gfCfg -Force }
+    Case 'the build gate ignores an open item about a frozen row even when focus.groups lists its group' (($gate2f -join "`n") -match '(?m)^IDLE nothing to take for build') ($gate2f -join '|')
     # An item about a focus row another builder holds live has no taker: a new unit cannot work the row, so the gate
     # waits until that claim ends.
     $hdoc3 = J $cr; foreach ($t in $hdoc3.tasks) { if ($t.id -eq 'C1.S1') { $t.state = 'ticketed' } }
@@ -1132,6 +1140,13 @@ try {
     & "$S\Enter-Integrator.ps1" -Repo $cr -Session integ-focus | Out-Null
     $ip = @(& "$S\Integrate-Patch.ps1" -Repo $cr -Session integ-focus -NoCommit)
     Case 'the integrator leaves a built frozen-group row alone' (($ip -join ' ') -match 'NOT-FOCUS C2.L1' -and ($ip -join ' ') -match 'NONE' -and (T $cr 'C2.L1').state -eq 'built') ($ip -join '|')
+    # An owner hold (config focus.frozen) outranks focus.groups at the integrator too (kit item IN-20261212030036-ae11:
+    # G45.T045 landed while G45 sat in both lists, because the drain filtered by the focus set alone).
+    $ipCfg = Join-Path $cr '.streams\config.json'; $ipCfgOld = if (Test-Path $ipCfg) { Get-Content $ipCfg -Raw } else { $null }
+    '{ "focus": { "groups": ["C1", "C2"], "frozen": ["C2"] } }' | Set-Content $ipCfg -Encoding utf8
+    $ipf = @(& "$S\Integrate-Patch.ps1" -Repo $cr -Session integ-focus -NoCommit)
+    Case 'the integrator leaves a built row of a frozen group alone even when focus.groups lists it' (($ipf -join ' ') -match 'FROZEN C2\.L1' -and ($ipf -join ' ') -notmatch 'NOT-FOCUS C2\.L1' -and ($ipf -join ' ') -match 'NONE' -and (T $cr 'C2.L1').state -eq 'built') ($ipf -join '|')
+    if ($null -ne $ipCfgOld) { Set-Content $ipCfg $ipCfgOld -NoNewline -Encoding utf8 } else { Remove-Item $ipCfg -Force }
     # The status model and page name the focus group (spec 3.1, review F13).
     $fpg = Join-Path $Scratch 'focus-status.html'
     [void](& "$S\Build-StatusPage.ps1" -Repo $cr -Session status-focus -Out $fpg -MirrorFile (Join-Path $Scratch 'no-mirror.txt'))

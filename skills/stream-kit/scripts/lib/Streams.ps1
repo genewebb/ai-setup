@@ -551,9 +551,26 @@ function Add-Decision($P, [string] $By, [string] $Text) {
     Add-LineTo $P.Decisions ('- {0} [{1}] {2}' -f (Get-Now), $By, $Text)
 }
 
+# A writer's File.Move over tasks.json can hold it for a moment, and a reader that throws there ended an idle author
+# runner on 2026-12-11 (kit item IN-20261211223823-c483). The read shares write and delete and retries a sharing
+# violation for up to 15 s (STREAM_TASKS_READ_WAIT_SECONDS) before it throws.
 function Read-Tasks($P) {
     if (-not (Test-Path $P.Tasks)) { throw "no tasks.json at $($P.Tasks); run Init-Streams.ps1 first" }
-    Get-Content -Raw $P.Tasks | ConvertFrom-Json -AsHashtable -DateKind String -Depth 50
+    $waitSeconds = if ("$env:STREAM_TASKS_READ_WAIT_SECONDS" -match '^\d+$') { [int]$env:STREAM_TASKS_READ_WAIT_SECONDS } else { 15 }
+    $deadline = (Get-Date).AddSeconds($waitSeconds)
+    for ($i = 0; ; $i++) {
+        try {
+            $fs = [IO.FileStream]::new($P.Tasks, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            $sr = [IO.StreamReader]::new($fs, [Text.UTF8Encoding]::new($false))
+            try { $raw = $sr.ReadToEnd() } finally { $sr.Dispose() }
+            break
+        } catch [IO.FileNotFoundException] {
+            if ((Get-Date) -gt $deadline) { throw }; Start-Sleep -Milliseconds ([Math]::Min(500, 100 * ($i + 1)))
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            if ((Get-Date) -gt $deadline) { throw }; Start-Sleep -Milliseconds ([Math]::Min(500, 100 * ($i + 1)))
+        }
+    }
+    $raw | ConvertFrom-Json -AsHashtable -DateKind String -Depth 50
 }
 
 # Runs $Action against the parsed document under the lock and writes back whatever it returns.
@@ -1966,7 +1983,36 @@ function Get-AllocatorDuplicates([string] $Repo, [string] $PatchPath) {
         }
     }
     $dups.ToArray()
-}# A write-set index for comparing many rows at once (Add-Tasks.ps1: every new row against every open row). An entry
+}
+# Test weakening (plan change B4, owner decision 2026-12-11): a patch that deletes a test file, adds a skip or ignore
+# marker to one, or removes more assertion lines from one than it adds, lands only when the row's ticket names that
+# test file (its repo path or its file name) as intended to change. Returns one '<path>: <reason>' line per finding;
+# an empty array means the patch may land. $TicketText is the ticket's whole text ('' when the row has none).
+$script:TestFileRx = '(?i)((^|/)tests?(\.[^/]*)?/|(Tests?|Spec)\.(cs|ps1|ts|js)$|\.(spec|test)\.(ts|js|mjs|tsx)$)'
+$script:TestSkipRx = '(?i)(\[\s*(Ignore|Explicit)\b|\[\s*(Fact|Theory|Test|TestMethod|SkippableFact)\s*\([^)]*\bSkip\s*=|\b(test|it|describe)\.(skip|fixme)\s*\(|\b(xit|xdescribe|xtest)\s*\(|^\s*(It|Describe|Context)\b.*\s-Skip\b|\bAssert\.Inconclusive\s*\(|\bSkip\.(If|IfNot|Unless)\s*\()'
+$script:TestAssertRx = '(?i)(\bAssert\.\w+|\.Should\w*\s*\(|\bexpect\s*\(|\|\s*Should\s+-|\bVerify\s*\()'
+function Get-TestWeakening([string] $PatchPath, [string] $TicketText = '') {
+    $raw = [IO.File]::ReadAllText($PatchPath)
+    $out = [Collections.Generic.List[string]]::new()
+    foreach ($sec in @([regex]::Split($raw, '(?m)^(?=diff --git )') | Where-Object { $_ -match '^diff --git ' })) {
+        if ($sec -notmatch '^diff --git a/(.+?) b/(.+?)\r?\n') { continue }
+        $old = $Matches[1]; $path = $Matches[2]
+        if ($old -notmatch $script:TestFileRx -and $path -notmatch $script:TestFileRx) { continue }
+        if ($TicketText -and ($TicketText.Contains($path) -or $TicketText.Contains($old) -or $TicketText.Contains(($path -split '/')[-1]))) { continue }
+        if ($sec -match '(?m)^deleted file mode ') { $out.Add("${old}: test file deleted"); continue }
+        $skips = 0; $removed = 0; $added = 0
+        foreach ($pl in ($sec -split "`n")) {
+            if ($pl.StartsWith('+++') -or $pl.StartsWith('---')) { continue }
+            $body = if ($pl.Length) { $pl.Substring(1).TrimEnd("`r") } else { '' }
+            if ($pl.StartsWith('+')) { if ($body -match $script:TestSkipRx) { $skips++ }; if ($body -match $script:TestAssertRx) { $added++ } }
+            elseif ($pl.StartsWith('-')) { if ($body -match $script:TestAssertRx) { $removed++ } }
+        }
+        if ($skips) { $out.Add("${path}: $skips skip or ignore marker(s) added") }
+        if ($removed -gt $added) { $out.Add("${path}: $($removed - $added) assertion line(s) removed") }
+    }
+    $out.ToArray()
+}
+# A write-set index for comparing many rows at once (Add-Tasks.ps1: every new row against every open row). An entry
 # with no wildcard character and no trailing '/' overlaps another such entry only when the two are equal ignoring case,
 # which is all Test-WriteSetOverlap can find for that pair, so those go in a dictionary; a row with any pattern or
 # directory entry is kept aside and always compared in full. Get-WriteSetCandidates returns the rows a write set can

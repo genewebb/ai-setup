@@ -309,6 +309,39 @@ try {
     $o = & "$S\Integrate-Patch.ps1" -Repo $r6 -Session integ-1
     Case 'crashing grader on main: task bounced, main untouched' (((T $r6 'G1.G').state -in 'ticketed', 'planned') -and -not (git -C $r6 status --porcelain -- G1.G.txt)) (($o -join ' | ') + " state=$((T $r6 'G1.G').state)")
 
+    # ---- 8b2. TEST-WEAKENED (plan change B4, owner decision 2026-12-11): a patch that deletes a test file, adds a skip
+    # marker or removes assertions is refused before the apply (row to ticketed, patch kept) unless its ticket names it.
+    $passG = "param([string]`$Root)`n'PASS C1'; exit 0"
+    $rw = New-Repo 'rtw' ([ordered]@{ 'G1.W1' = $passG; 'G1.W2' = $passG; 'G1.W3' = $passG; 'G1.W4' = $passG }); $repos += $rw
+    New-Item -ItemType Directory -Path (Join-Path $rw 'tests') -Force | Out-Null
+    foreach ($n in 1..4) { Set-Content (Join-Path $rw "tests\W${n}Tests.cs") "public class W${n}Tests {`n    [Fact]`n    public void A() {`n        Assert.True(true);`n        Assert.Equal(1, 1);`n    }`n}" }
+    git -C $rw add tests; git -C $rw commit -q -m tests
+    $dw = J $rw; foreach ($x in $dw.tasks) { $x.writeSet = @($x.writeSet) + "tests/$($x.id.Substring(3))Tests.cs" }
+    $dw | ConvertTo-Json -Depth 50 | Set-Content (Join-Path $rw '.streams\tasks.json')
+    Set-Content (Join-Path $rw '.streams\tickets\G1.W4.md') 'ticket G1.W4: retire tests/W4Tests.cs, superseded'
+    foreach ($id in 'G1.W1', 'G1.W2', 'G1.W3', 'G1.W4') {
+        $sw = "build-$id"
+        [void](& "$S\Claim-Task.ps1" -Repo $rw -Role build -Session $sw -Task $id)
+        $wtw = & "$S\New-TaskWorktree.ps1" -Repo $rw -Task $id -Session $sw -WorktreeRoot (Join-Path $Scratch 'wt') | Select-Object -Last 1
+        $tf = Join-Path $wtw "tests\$($id.Substring(3))Tests.cs"
+        switch ($id) {
+            'G1.W2' { Set-Content $tf ((Get-Content -Raw $tf) -replace '\[Fact\]', '[Fact(Skip = "flaky")]') -NoNewline }
+            'G1.W3' { Set-Content $tf @(Get-Content $tf | Where-Object { $_ -notmatch 'Assert\.' }) }
+            default { Remove-Item -LiteralPath $tf }
+        }
+        & "$S\Invoke-Grader.ps1" -Repo $rw -Task $id -Root $wtw -Label wt | Out-Null
+        & "$S\Export-TaskPatch.ps1" -Repo $rw -Task $id -Worktree $wtw | Out-Null
+        & "$S\Update-Task.ps1" -Repo $rw -Task $id -Role build -Session $sw -To built -Release -Artifacts @{ patch = ".streams\patches\$id.patch"; verdict = 'PASS' } | Out-Null
+    }
+    $ow = @(foreach ($i in 1..5) { & "$S\Integrate-Patch.ps1" -Repo $rw -Session integ-w })
+    $owj = $ow -join ' | '
+    $weakOk = $true
+    foreach ($id in 'G1.W1', 'G1.W2', 'G1.W3') {
+        if ((T $rw $id).state -ne 'ticketed' -or $owj -notmatch "TEST-WEAKENED $([regex]::Escape($id)) " -or -not (Test-Path (Join-Path $rw ".streams\patches\$id.patch"))) { $weakOk = $false }
+    }
+    Case 'TEST-WEAKENED: deleted test, added skip and removed assertions are refused to ticketed, patch kept' ($weakOk -and (Test-Path (Join-Path $rw 'tests\W1Tests.cs'))) ("$owj; states=$(('G1.W1','G1.W2','G1.W3' | ForEach-Object { (T $rw $_).state }) -join ',')")
+    Case 'TEST-WEAKENED: a test deletion the ticket names lands' ((T $rw 'G1.W4').state -eq 'integrated' -and -not (Test-Path (Join-Path $rw 'tests\W4Tests.cs'))) ("$owj; state=$((T $rw 'G1.W4').state)")
+
     # ---- 8c. widening: a builder may widen onto a landed task's file, never onto an unordered open task's file
     $r7 = New-Repo 'r7' @{ 'G1.H' = (ContentGrader 'G1.H' 'done'); 'G1.I' = (ContentGrader 'G1.I' 'done'); 'G1.J' = (ContentGrader 'G1.J' 'done') }; $repos += $r7
     $c = & "$S\Claim-Task.ps1" -Repo $r7 -Role build -Session build-7 | ConvertFrom-Json
@@ -3223,6 +3256,21 @@ $env:STREAM_RUNNER_START_JITTER_SECONDS = '0'   # no random start wait for the r
     finally { if ($null -ne $savedSTW) { $env:STREAM_RUNNER_CLAUDE = $savedSTW } else { Remove-Item Env:\STREAM_RUNNER_CLAUDE -ErrorAction SilentlyContinue }; Wait-Job $jobSTW -Timeout 60 | Out-Null; Remove-Job $jobSTW -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $lockSTW -Force -ErrorAction SilentlyContinue }
     $tickSTW = @($oSTW | Where-Object { $_ -match '^\S+ STATUS-TICK ' })
     Case 'status tick: a tick step waits 60 s for tasks.json, so a holder that lets go after 20 s leaves the watchdog QUIET, not BUSY (kit item IN-20261125103616-01e4)' ((-not $eSTW) -and $tickSTW.Count -eq 1 -and $tickSTW[0] -match '\| Watchdog QUIET: no stale claim\. \|' -and (($oSTW -join "`n") -notmatch 'TICK-BUSY Invoke-Watchdog')) "err='$eSTW' tick=$($tickSTW -join ' || ') busy=$(@($oSTW | Where-Object { $_ -match 'TICK-(BUSY|FAILED)' }) -join ' || ')"
+    # A cost ledger run that finds another Get-StreamCost holding .streams\cost\cost.lock (COST-BUSY, exit 4) lost a
+    # lock race like the watchdog above: the tick reads it BUSY and files no kit bug (kit item IN-20261211232134-2913).
+    $rSTC = New-Repo 'runnerSTC' ([ordered]@{ 'G1.S' = (ContentGrader 'G1.S' 'done') }); $repos += $rSTC
+    $costSTC = Join-Path $rSTC '.streams\cost'; New-Item -ItemType Directory -Path $costSTC -Force | Out-Null
+    $lockSTC = Join-Path $costSTC 'cost.lock'; $heldSTC = Join-Path $Scratch 'cost-lock-held-STC.txt'; Remove-Item -LiteralPath $heldSTC -ErrorAction SilentlyContinue
+    $jobSTC = Start-Job -ArgumentList $lockSTC, $heldSTC -ScriptBlock { param($l, $m) $h = [IO.File]::Open($l, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None); Set-Content -LiteralPath $m -Value 'held'; Start-Sleep -Seconds 300; $h.Dispose() }
+    $waitSTC = (Get-Date).AddSeconds(60); while (-not (Test-Path -LiteralPath $heldSTC) -and (Get-Date) -lt $waitSTC) { Start-Sleep -Milliseconds 200 }
+    $savedSTC = $env:STREAM_RUNNER_CLAUDE; $env:STREAM_RUNNER_CLAUDE = $clST
+    $oSTC = @(); $eSTC = ''
+    try { $oSTC = @(& "$S\Start-StreamRunner.ps1" -Repo $rSTC -Role status -IntervalSeconds 1 -MaxRuns 1 2>&1 | ForEach-Object { "$_" }) } catch { $eSTC = ("$_" -split "`n")[0] }
+    finally { if ($null -ne $savedSTC) { $env:STREAM_RUNNER_CLAUDE = $savedSTC } else { Remove-Item Env:\STREAM_RUNNER_CLAUDE -ErrorAction SilentlyContinue }; Stop-Job $jobSTC -ErrorAction SilentlyContinue; Remove-Job $jobSTC -Force -ErrorAction SilentlyContinue }
+    $kitSTC = Join-Path $rSTC '.streams\inbox\stream-kit.md'
+    $kitTextSTC = if (Test-Path -LiteralPath $kitSTC) { Get-Content -Raw -LiteralPath $kitSTC } else { '' }
+    $tickSTC = @($oSTC | Where-Object { $_ -match '^\S+ STATUS-TICK ' })
+    Case 'status tick: a cost step that finds cost.lock held (COST-BUSY) is BUSY on the heartbeat and TICK-BUSY, and files no kit bug (kit item IN-20261211232134-2913)' ((Test-Path -LiteralPath $heldSTC) -and (-not $eSTC) -and $tickSTC.Count -eq 1 -and $tickSTC[0] -match '\| cost: BUSY \(lock contention; the next tick retries\) \|' -and (($oSTC -join "`n") -match '(?m)^\S+ TICK-BUSY Get-StreamCost\.ps1 \(1 in a row\): .*COST-BUSY') -and (($oSTC -join "`n") -notmatch 'TICK-FAILED Get-StreamCost') -and $kitTextSTC -notmatch 'status runner''s script tick') "held=$(Test-Path -LiteralPath $heldSTC) err='$eSTC' tick=$($tickSTC -join ' || ') busy=$(@($oSTC | Where-Object { $_ -match 'TICK-(BUSY|FAILED)' }) -join ' || ') kit=$($kitTextSTC.Length)"
 
     # ---- 71. every runner session runs on the applied machine config (kit item IN-20261004143031-d21b), and the check
     # that applies it runs once per -LaunchCheckMinutes, not once per unit (ai's Install-AIMachine.ps1 -Launch took 111 s
@@ -6444,6 +6492,17 @@ if ($res -match 'Failed') { exit 1 } else { exit 0 }
     $o125b = @(& "$S\Invoke-Retest.ps1" -Repo $r125 -Session integ-s -Group A3 -Mode fix); $t125b = $o125b -join ' | '
     $id125b = if ($t125b -match 'RETEST-TESTS (retest-A3-\d+)') { $Matches[1] } else { 'none' }; $rt125b = Join-Path $rd125 $id125b
     Case '125b a touched leg without retestSetup keeps the whole setup' ((Test-Path (Join-Path $rt125b 'build.marker')) -and (Test-Path (Join-Path $rt125b 'stack.marker')) -and $t125b -match 'SETUP-FULL Tests\.Criteria') "out=$t125b"
+    # c483: an exclusive hold on tasks.json (a writer mid-move) for 1.5 s does not throw out of Read-Tasks, and the runner
+    # guards its gate, so one sharing violation never ends an idle runner (kit item IN-20261211223823-c483).
+    $d483 = Join-Path $Scratch 'c483'; New-Item -ItemType Directory -Path $d483 -Force | Out-Null
+    $f483 = Join-Path $d483 'tasks.json'; Set-Content -LiteralPath $f483 '{"tasks":[{"id":"A1.T001"}]}' -Encoding utf8NoBOM
+    $fs483 = [IO.File]::Open($f483, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    $job483 = Start-ThreadJob -ArgumentList $fs483 { param($h) Start-Sleep -Milliseconds 1500; $h.Dispose() }
+    $e483 = ''; $doc483 = $null
+    try { $doc483 = Read-Tasks @{ Tasks = $f483 } } catch { $e483 = ("$_" -split "`n")[0] }
+    Wait-Job $job483 | Remove-Job; $fs483.Dispose()
+    $src483 = Get-Content -Raw "$S\Start-StreamRunner.ps1"
+    Case 'c483 a 1.5 s exclusive hold on tasks.json does not throw out of Read-Tasks; the runner guards its gate' ((-not $e483) -and $doc483 -and ([string]$doc483.tasks[0].id -eq 'A1.T001') -and ($src483 -match 'try \{ \$why = Get-WorkGate \} catch')) "err='$e483'"
 } catch {
     "FAIL harness: $_ at $($_.InvocationInfo.PositionMessage)"; $fails++
 } finally {

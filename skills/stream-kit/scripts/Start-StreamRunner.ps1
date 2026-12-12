@@ -197,6 +197,15 @@ function Get-ActionableInboxItems($doc) {
         if ($Role -eq 'author') { foreach ($t in $doc.tasks) { if ($t -is [Collections.IDictionary] -and $t.Contains('spill') -and $t['spill'] -and [string]$t.state -in @('planned', 'ticketing', 'ticketed')) { [void]$spilled.Add([string]$t.id) } } }
         # An item naming no row, or a row not on the board, is kept: nothing says it is frozen.
         $open = @($open | Where-Object { -not $_.task -or $_.task -eq '-' -or -not $known.Contains([string]$_.task) -or $fs.Contains([string]$_.task) -or $spilled.Contains([string]$_.task) })
+        # An owner hold (config focus.frozen) outranks focus.groups and spill: Claim-Task.ps1 refuses such a row, so a
+        # unit launched for its item could only fail. The item stays open for after the release (kit item
+        # IN-20261212024924-1406).
+        $frozenGroups = Get-FrozenGroups $P
+        if ($frozenGroups.Count) {
+            $frozenRows = [Collections.Generic.HashSet[string]]::new()
+            foreach ($t in $doc.tasks) { if ($frozenGroups.Contains([string]$t.group)) { [void]$frozenRows.Add([string]$t.id) } }
+            $open = @($open | Where-Object { -not $_.task -or -not $frozenRows.Contains([string]$_.task) })
+        }
         # A row another session holds with a live claim cannot be worked by a new unit, so its item waits until that
         # claim ends; the board watch wakes the gate when it does (kit item IN-20261128044214-a495).
         $held = [Collections.Generic.HashSet[string]]::new()
@@ -539,7 +548,9 @@ function Invoke-TickStep([string] $Script, [hashtable] $ScriptArgs) {
     # A step that lost a lock race (tasks.json or an inbox held past its wait, or a file another process holds) is BUSY,
     # not broken: the next tick runs it again. A builder held tasks.json past the watchdog's 15 s on 2026-10-18 and the
     # tick filed it as a kit bug (kit item IN-20261018192923-9972).
-    $busy = (-not $ok) -and ((@(@($r.Text) + @($r.Warnings)) -join "`n") -match 'lock busy for \d+s|being used by another process')
+    # COST-BUSY is Get-StreamCost's own lock race (a second ledger run holds cost.lock): contention, not a kit bug (kit item
+    # IN-20261211232134-2913).
+    $busy = (-not $ok) -and ((@(@($r.Text) + @($r.Warnings)) -join "`n") -match '(?m)lock busy for \d+s|being used by another process|^COST-BUSY ')
     [pscustomobject]@{ Script = $Script; Text = @($r.Text); Warnings = @($r.Warnings); Code = $r.Code; Ok = $ok; Busy = $busy; Seconds = [int]$sw.Elapsed.TotalSeconds }
 }
 function Get-TickNote($Step, [string] $Skipped = 'skipped') {
@@ -648,7 +659,7 @@ function Invoke-StatusTick([string] $Session) {
     $script:tickWaitSeconds = Get-TickWait $sw.Elapsed.TotalSeconds
     # Seconds per step, so a slow tick names its slow step.
     $stepSecs = (@($steps | ForEach-Object { "$($_.Script -replace '\.ps1$', '') $($_.Seconds)s" }) -join ', ')
-    Write-TickLog "$(Get-TabNow) STATUS-TICK $Session $([int]$sw.Elapsed.TotalSeconds)s | $wdLine | $inboxLine | page: $(Get-TickNote $pg) | cost: $(Get-TickNote $cp) | priority: $(Get-TickNote $pr) | archive: $archiveNote | activation: $(if ($actNotes.Count) { $actNotes -join '; ' } else { 'none needed' }) | freshness: $(if ($freshNotes.Count) { $freshNotes -join '; ' } else { 'clean' }) | nightly: $nightlyNote | inbox wake: $(if ($wokenLine) { $wokenLine -replace '^WAKE-DONE ', 'woken ' } else { Get-TickNote $wk }) | steps: $stepSecs | next tick at $(Get-TabAt $script:tickWaitSeconds) ($($script:tickWaitSeconds) s: the $IntervalSeconds s interval counts from the tick's start)"
+    Write-TickLog "$(Get-TabNow) STATUS-TICK $Session $([int]$sw.Elapsed.TotalSeconds)s | $wdLine | $inboxLine | page: $(Get-TickNote $pg) | cost: $(if ($cp) { Get-TickNote $cp } else { Get-TickNote $gc }) | priority: $(Get-TickNote $pr) | archive: $archiveNote | activation: $(if ($actNotes.Count) { $actNotes -join '; ' } else { 'none needed' }) | freshness: $(if ($freshNotes.Count) { $freshNotes -join '; ' } else { 'clean' }) | nightly: $nightlyNote | inbox wake: $(if ($wokenLine) { $wokenLine -replace '^WAKE-DONE ', 'woken ' } else { Get-TickNote $wk }) | steps: $stepSecs | next tick at $(Get-TabAt $script:tickWaitSeconds) ($($script:tickWaitSeconds) s: the $IntervalSeconds s interval counts from the tick's start)"
     $state.lastTick = Get-Now; $state.ticks = $script:ticks
     $state.status = "ticked $(Format-LocalStamp); next tick in $($script:tickWaitSeconds) s$(if ($openItems.Count) { "; $($openItems.Count) open inbox item(s): launching a unit" })"
     Write-RunnerState $state
@@ -1649,7 +1660,9 @@ while ($true) {
             exit $reexecCode
         }
     }
-    if (Test-AllClosed) { $state.status = 'stopped (all groups closed)'; Write-RunnerState $state; "every group is closed; runner exits"; break }
+    $allClosed = $false
+    try { $allClosed = [bool](Test-AllClosed) } catch { "$(Get-TabNow) ALL-CLOSED-CHECK failed: $(("$_" -split "`n")[0]); runner keeps going" }
+    if ($allClosed) { $state.status = 'stopped (all groups closed)'; Write-RunnerState $state; "every group is closed; runner exits"; break }
     # For the status role -MaxRuns counts script ticks as well as units (a self-test runs one tick and stops).
     if ($MaxRuns -gt 0 -and ($state.runs -ge $MaxRuns -or ($statusTick -and $script:ticks -ge $MaxRuns))) { $state.status = "stopped (MaxRuns $MaxRuns)"; Write-RunnerState $state; break }
     # A wake seen while waiting (or now, between waits) re-runs the gate at once with the idle streak and failure
@@ -1678,7 +1691,11 @@ while ($true) {
         Set-TimedLaunch
         "$(Get-TabNow) GATE skipped: a forced owner wake launches this unit"
     } elseif ($gated) {
-        $why = Get-WorkGate
+        # A gate that throws (a transient lock on a board file) is not a reason to end the runner: log it and look again.
+        try { $why = Get-WorkGate } catch {
+            "$(Get-TabNow) GATE-FAILED the gate threw: $(("$_" -split "`n")[0]); looking again at $(Get-TabAt $IntervalSeconds)"
+            Start-Sleep -Seconds $IntervalSeconds; continue
+        }
         if (-not $why) {
             try { Show-IdleStatus } catch { "$(Get-TabNow) IDLE nothing to take for $Role (report failed: $(("$_" -split "`n")[0]))" }
             [void](Wait-ForBoardChange); continue
